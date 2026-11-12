@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
+from .attention import AttentionPolicy, AttentionStoreMixin
 from .errors import AuthenticationError, WireError
 from .wake import WakeStoreMixin
 
@@ -49,16 +50,18 @@ class Seat:
     can_forward: bool
 
 
-class WireStore(WakeStoreMixin):
+class WireStore(WakeStoreMixin, AttentionStoreMixin):
     """SQLite storage and seat credential management.
 
     W0 note: session/wake/task storage arrives via :class:`WakeStoreMixin`
     (see ``wake.py``). The wake tables are additive (``CREATE TABLE IF NOT
     EXISTS``) and ``SCHEMA_VERSION`` stays at 1 so a daemon rollback to
-    pre-wake code keeps working against the same database.
+    pre-wake code keeps working against the same database. Attention events
+    (``attention.py``) follow the same additive-table policy.
     """
 
-    def __init__(self, state_dir: Path):
+    def __init__(self, state_dir: Path, *, attention_policy: AttentionPolicy | None = None):
+        self.attention_policy = attention_policy or AttentionPolicy()
         self.state_dir = state_dir
         self.db_path = state_dir / "wire.db"
         self.seat_dir = state_dir / "seats"
@@ -152,6 +155,8 @@ class WireStore(WakeStoreMixin):
             )
             # W0 wake foundation: additive tables, ignored by older code.
             self.initialize_wake_tables(conn)
+            # WIRE-AUTONOMY-01: additive attention-event table, same policy.
+            self.initialize_attention_tables(conn)
             existing = conn.execute(
                 "SELECT value FROM metadata WHERE key = 'schema_version'"
             ).fetchone()
@@ -322,7 +327,10 @@ class WireStore(WakeStoreMixin):
                         return self._message_dict(existing, duplicate=True)
                 raise
             row = conn.execute("SELECT * FROM messages WHERE id = ?", (cursor.lastrowid,)).fetchone()
-        assert row is not None
+            assert row is not None
+            # Same transaction as the insert: a committed message can never
+            # lose its attention event, and a rolled-back post leaves none.
+            self._derive_attention(conn, row)
         return self._message_dict(row, duplicate=False)
 
     def read_messages(

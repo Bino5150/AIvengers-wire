@@ -7,11 +7,19 @@ import asyncio
 import json
 import logging
 import os
+import shlex
+import signal
 import sys
 import uuid
 from pathlib import Path
 from typing import Any
 
+from .attend import (
+    DEFAULT_MAX_REPLY_CHARS,
+    DEFAULT_TURN_TIMEOUT_SECONDS,
+    AttentionRunner,
+    CommandResponder,
+)
 from .client import WireClient
 from .errors import WireError
 from .protocol import encode_frame, validate_name
@@ -165,6 +173,59 @@ def build_parser() -> argparse.ArgumentParser:
         dest="watch_session",
         help="bind this watch to one of this seat's registered sessions "
         "(required to receive session-targeted wakes)",
+    )
+    watch.add_argument(
+        "--attention",
+        action="store_true",
+        help="also stream this seat's attention events (a doorbell, not a receipt)",
+    )
+
+    attention_cmd = subparsers.add_parser(
+        "attention",
+        help="list attention events addressed to this seat (or caused by it with --sent)",
+    )
+    _add_client_options(attention_cmd)
+    attention_cmd.add_argument(
+        "--state", dest="attention_states", action="append", help="repeatable state filter"
+    )
+    attention_cmd.add_argument(
+        "--sent",
+        action="store_true",
+        help="events your own messages caused: the honest receipt for a ping you sent",
+    )
+    attention_cmd.add_argument("--limit", type=int, default=20)
+
+    attend = subparsers.add_parser(
+        "attend",
+        help="answer this seat's attention events autonomously through a responder command",
+    )
+    _add_client_options(attend)
+    attend.add_argument(
+        "--responder-cmd",
+        required=True,
+        help="command run once per turn (no shell): turn JSON on stdin, reply text on stdout",
+    )
+    attend.add_argument(
+        "--once", action="store_true", help="drain what is queued now, then exit"
+    )
+    attend.add_argument(
+        "--max-turns",
+        type=int,
+        help="hard cap on turns started by this process (use 1 for a smoke test)",
+    )
+    attend.add_argument(
+        "--turn-timeout",
+        type=float,
+        default=DEFAULT_TURN_TIMEOUT_SECONDS,
+        help="seconds before a turn is killed and recorded as failed",
+    )
+    attend.add_argument(
+        "--max-reply-chars", type=int, default=DEFAULT_MAX_REPLY_CHARS
+    )
+    attend.add_argument(
+        "--stop-file",
+        type=Path,
+        help="while this file exists no new turn starts; events stay queued (kill switch)",
     )
 
     sessions_cmd = subparsers.add_parser(
@@ -427,11 +488,20 @@ def execute(args: argparse.Namespace) -> int:
             channels=args.watch_channels,
             timeout_ms=args.timeout_ms,
             session_id=args.watch_session,
+            attention=args.attention,
         ):
             if args.json:
                 print(json.dumps(frame, ensure_ascii=False, separators=(",", ":")), flush=True)
             elif frame["event"] == "message":
                 print(format_message(frame["message"]), flush=True)
+            elif frame["event"] == "attention":
+                event = frame["attention"]
+                print(
+                    f"[attention {event['attention_id'][:12]}] reason={event['reason']} "
+                    f"target={event['target_seat']} message={event['message_id']} "
+                    f"state={event['state']}",
+                    flush=True,
+                )
             elif frame["event"] == "wake":
                 wake = frame["wake"]
                 target = wake.get("target_session_id") or wake["target_seat"]
@@ -448,6 +518,49 @@ def execute(args: argparse.Namespace) -> int:
                 elif frame["event"] == "overflow":
                     detail = f" ({frame['reason']}; catch up from your cursor)"
                 print(f"-- {frame['event']}{detail}", flush=True)
+        return 0
+    if args.command == "attention":
+        payload = {"op": "attention_list", "limit": args.limit}
+        if args.attention_states:
+            payload["states"] = args.attention_states
+        if args.sent:
+            payload["scope"] = "sent"
+        response = client.request(payload)
+        if args.json:
+            _emit(response, as_json=True)
+        else:
+            for event in response["attention"]:
+                reply = (
+                    ""
+                    if event["response_message_id"] is None
+                    else f" reply={event['response_message_id']}"
+                )
+                note = "" if not event["outcome_note"] else f" ({event['outcome_note']})"
+                print(
+                    f"{event['attention_id'][:12]} {event['state']:>10} "
+                    f"reason={event['reason']} target={event['target_seat']} "
+                    f"message={event['message_id']}{reply}{note}"
+                )
+            if response["has_more"]:
+                print(f"-- more available after message {response['next_after']}")
+        return 0
+    if args.command == "attend":
+        argv = shlex.split(args.responder_cmd)
+        responder = CommandResponder(
+            argv, timeout=args.turn_timeout, stop_file=args.stop_file
+        )
+        runner = AttentionRunner(
+            client,
+            responder,
+            turn_timeout=args.turn_timeout,
+            max_turns=args.max_turns,
+            max_reply_chars=args.max_reply_chars,
+        )
+        signal.signal(signal.SIGTERM, lambda *_: runner.stop())
+        if args.once:
+            runner.drain_once()
+        else:
+            runner.run()
         return 0
     if args.command == "sessions":
         response = client.request({"op": "sessions"})

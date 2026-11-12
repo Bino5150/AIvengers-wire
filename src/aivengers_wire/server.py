@@ -12,6 +12,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from .attention import (
+    ATTENTION_STATES,
+    FINISH_OUTCOMES,
+    MAX_ATTENTION_LIST_LIMIT,
+    MAX_SQLITE_INT,
+)
 from .errors import AuthenticationError, ProtocolError, WireError
 from .protocol import (
     MAX_CHANNELS_LIMIT,
@@ -39,6 +45,22 @@ LOG = logging.getLogger("aivengers_wire")
 _MIN_CHANNEL_ROW_BYTES = len(
     encode_frame({"channel": "a", "message_count": 1, "latest_message_id": 1})
 )
+
+
+def _attention_id_arg(value: Any) -> str:
+    if not isinstance(value, str) or not value or len(value) > 64:
+        raise ProtocolError("attention_id must be a non-empty string up to 64 characters")
+    return value
+
+
+def _attention_int_arg(value: Any, field: str, *, minimum: int) -> int:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, int)
+        or not minimum <= value <= MAX_SQLITE_INT
+    ):
+        raise ProtocolError(f"{field} must be an integer from {minimum} to {MAX_SQLITE_INT}")
+    return value
 
 
 def _fit_listing_response(
@@ -212,6 +234,8 @@ class _Subscription:
     timer: asyncio.TimerHandle | None = None
     seat: str = ""
     session_id: str | None = None
+    #: WIRE-AUTONOMY-01: opted in to ``attention`` events for ``seat``.
+    attention: bool = False
 
 
 class WireServer:
@@ -488,6 +512,11 @@ class WireServer:
                     await self._fanout(
                         {k: v for k, v in committed.items() if k != "duplicate"}
                     )
+                    # The attention events this post created (already durable,
+                    # same transaction) ring only the addressed seat's opted-in
+                    # watchers. A frame write is a transmission, never a state
+                    # change: only the consumer's ack moves an event.
+                    self._fanout_attention_for(committed["id"])
                 if not await self._flush_response(writer, committed):
                     return
                 if request.get("op") == "watch":
@@ -641,6 +670,99 @@ class WireServer:
             return self._list_channels(request)
         if op == "watch":
             return self._handle_watch(request, seat=seat, writer=writer)
+        if op == "attention_list":
+            require_exact_keys(
+                request,
+                required={"op"},
+                optional={"states", "limit", "after_message_id", "after_target_seat", "scope"},
+            )
+            limit = request.get("limit", MAX_ATTENTION_LIST_LIMIT)
+            if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
+                raise ProtocolError("limit must be a positive integer")
+            if limit > MAX_ATTENTION_LIST_LIMIT:
+                raise ProtocolError(f"limit must not exceed {MAX_ATTENTION_LIST_LIMIT}")
+            after = _attention_int_arg(
+                request.get("after_message_id", 0), "after_message_id", minimum=0
+            )
+            after_target = request.get("after_target_seat")
+            if after_target is not None and not isinstance(after_target, str):
+                raise ProtocolError("after_target_seat must be a string when present")
+            scope = request.get("scope", "target")
+            if scope not in ("target", "sent"):
+                raise ProtocolError("scope must be 'target' or 'sent'")
+            states = request.get("states")
+            if states is not None and (
+                not isinstance(states, list)
+                or not states
+                or any(not isinstance(state, str) or state not in ATTENTION_STATES for state in states)
+            ):
+                raise ProtocolError(
+                    "states must be a non-empty list of: " + ", ".join(ATTENTION_STATES)
+                )
+            rows = self.store.list_attention(
+                seat=seat.name,
+                states=states,
+                limit=limit,
+                after_message_id=after,
+                after_target_seat=after_target,
+                scope=scope,
+                include_sentinel=True,
+            )
+            # Each row embeds its full message, so the page is trimmed to the
+            # transport frame; a single row may use the large-message bound.
+            # The cursor is a (message_id, target_seat) keyset: one message can
+            # address several seats, and a page must be able to end between them.
+            return _fit_listing_response(
+                {"attention": rows[:limit], "has_more": len(rows) > limit},
+                "attention",
+                cursor_field_a="message_id",
+                cursor_field_b="target_seat",
+                single_row_budget=MAX_RESPONSE_FRAME_BYTES,
+            )
+        if op == "attention_ack":
+            require_exact_keys(request, required={"op", "attention_id"})
+            return {
+                "attention": self.store.acknowledge_attention(
+                    seat=seat, attention_id=_attention_id_arg(request["attention_id"])
+                )
+            }
+        if op == "attention_begin":
+            require_exact_keys(
+                request,
+                required={"op", "attention_id", "consumer"},
+                optional={"lease_seconds"},
+            )
+            return self.store.begin_attention(
+                seat=seat,
+                attention_id=_attention_id_arg(request["attention_id"]),
+                consumer=request["consumer"],
+                lease_seconds=request.get("lease_seconds"),
+            )
+        if op == "attention_finish":
+            require_exact_keys(
+                request,
+                required={"op", "attention_id", "consumer", "outcome"},
+                optional={"response_message_id", "note"},
+            )
+            outcome = request["outcome"]
+            if not isinstance(outcome, str) or outcome not in FINISH_OUTCOMES:
+                raise ProtocolError("outcome must be one of: " + ", ".join(FINISH_OUTCOMES))
+            response_id = request.get("response_message_id")
+            if response_id is not None:
+                response_id = _attention_int_arg(response_id, "response_message_id", minimum=1)
+            note = request.get("note")
+            if note is not None and not isinstance(note, str):
+                raise ProtocolError("note must be a string when present")
+            return {
+                "attention": self.store.finish_attention(
+                    seat=seat,
+                    attention_id=_attention_id_arg(request["attention_id"]),
+                    consumer=request["consumer"],
+                    outcome=outcome,
+                    response_message_id=response_id,
+                    note=note,
+                )
+            }
         if op == "register":
             require_exact_keys(
                 request,
@@ -901,8 +1023,13 @@ class WireServer:
         later ``overflow``/``timeout`` event) ends it.
         """
         require_exact_keys(
-            request, required={"op"}, optional={"channels", "timeout_ms", "session_id"}
+            request,
+            required={"op"},
+            optional={"channels", "timeout_ms", "session_id", "attention"},
         )
+        attention_value = request.get("attention", False)
+        if not isinstance(attention_value, bool):
+            raise ProtocolError("attention must be a boolean when present")
         session_id: str | None = None
         session_id_value = request.get("session_id")
         if session_id_value is not None:
@@ -948,7 +1075,11 @@ class WireServer:
         if previous is not None and previous.timer is not None:
             previous.timer.cancel()
         self._subscribers[writer] = _Subscription(
-            channels=channels, timer=timer, seat=seat.name, session_id=session_id
+            channels=channels,
+            timer=timer,
+            seat=seat.name,
+            session_id=session_id,
+            attention=attention_value,
         )
         LOG.info(
             "watch subscribed seat=%r channels=%r watermark=%d",
@@ -1005,6 +1136,39 @@ class WireServer:
                 writer.write(frame)
             except Exception:
                 await self._drop_subscriber(writer, message["id"], reason="unwritable")
+
+    def _fanout_attention_for(self, message_id: int) -> int:
+        """Ring the target seat's opted-in watchers for one message's events.
+
+        Returns the number of sockets written to. Write-only and bounded by the
+        same buffer rule as message fanout; nothing durable changes here, so a
+        dropped or absent watcher loses nothing: the event stays ``pending`` and
+        the consumer finds it with ``attention_list`` after (re)subscribing.
+        """
+        if not any(sub.attention for sub in self._subscribers.values()):
+            return 0
+        written = 0
+        for event in self.store.attention_for_message(message_id):
+            frame = encode_frame({"ok": True, "event": "attention", "attention": event})
+            for writer, subscription in list(self._subscribers.items()):
+                if not subscription.attention or subscription.seat != event["target_seat"]:
+                    continue
+                transport = writer.transport
+                buffered = 0 if transport is None else transport.get_write_buffer_size()
+                if buffered + len(frame) > SUBSCRIBER_BUFFER_LIMIT:
+                    self._drop_subscriber_now(
+                        writer, event["attention_id"], reason="overflow"
+                    )
+                    continue
+                try:
+                    writer.write(frame)
+                except Exception:
+                    self._drop_subscriber_now(
+                        writer, event["attention_id"], reason="unwritable"
+                    )
+                    continue
+                written += 1
+        return written
 
     async def _drop_subscriber(self, writer: Any, last_id: int, *, reason: str) -> None:
         self._unsubscribe(writer)

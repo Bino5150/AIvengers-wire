@@ -183,6 +183,7 @@ class WireClient:
         timeout_ms: int | None = None,
         idle_timeout_seconds: float | None = None,
         session_id: str | None = None,
+        attention: bool = False,
     ) -> Iterator[dict[str, Any]]:
         """Subscribe to persisted-message notifications and yield event frames.
 
@@ -218,6 +219,12 @@ class WireClient:
         receive their seat's queued wake intents immediately after the
         ``subscribed`` ack (catch-up), as ``wake`` event frames. Wake events
         never advance cursors.
+
+        WIRE-AUTONOMY-01: ``attention=True`` also delivers this seat's
+        ``attention`` events live. That frame is a doorbell, not a receipt: the
+        event is already durable and stays ``pending`` until acknowledged.
+        There is no replay on subscribe; after the ``subscribed`` ack call
+        :meth:`attention_list` for anything that arrived while no one listened.
         """
         if channels is not None:
             if not channels:
@@ -234,6 +241,8 @@ class WireClient:
             if not isinstance(session_id, str) or not session_id:
                 raise WireError("session_id must be a non-empty string when present")
             payload["session_id"] = session_id
+        if attention:
+            payload["attention"] = True
         token = load_token(self.token_path)
         if idle_timeout_seconds is None:
             idle_timeout_seconds = 30.0 + (timeout_ms / 1000.0 if timeout_ms else 0.0)
@@ -499,3 +508,80 @@ class WireClient:
         raise WireError(
             f"wake_list_iter exceeded {max_pages} pages; cursor did not terminate"
         )
+
+    # ── attention: the second ping (WIRE-AUTONOMY-01) ─────────────────────
+    # Seat-scoped, one-shot authenticated requests like every other operation.
+    # None of them creates an event; the relay derives events from posts.
+
+    def attention_list(
+        self,
+        *,
+        states: list[str] | None = None,
+        limit: int | None = None,
+        after_message_id: int | None = None,
+        after_target_seat: str | None = None,
+        scope: str | None = None,
+    ) -> dict[str, Any]:
+        """One page of attention events, oldest message first, each embedding
+        its canonical peer message. ``scope='sent'`` lists the events this
+        seat's own messages caused (read-only receipts for a sender).
+
+        Returns ``{"attention": [...], "has_more": bool, "next_after": ...}``
+        where ``next_after`` is ``None`` or ``{"message_id": int, "target_seat":
+        str}``: pass both back as ``after_message_id`` / ``after_target_seat``
+        to continue without skipping an event of the same message.
+        """
+        payload: dict[str, Any] = {"op": "attention_list"}
+        if states is not None:
+            payload["states"] = states
+        if limit is not None:
+            payload["limit"] = limit
+        if after_message_id is not None:
+            payload["after_message_id"] = after_message_id
+        if after_target_seat is not None:
+            payload["after_target_seat"] = after_target_seat
+        if scope is not None:
+            payload["scope"] = scope
+        return self.request(payload)
+
+    def attention_ack(self, *, attention_id: str) -> dict[str, Any]:
+        """Transport receipt: pending -> received. NOT a processing claim."""
+        return self.request({"op": "attention_ack", "attention_id": attention_id})["attention"]
+
+    def attention_begin(
+        self, *, attention_id: str, consumer: str, lease_seconds: int | None = None
+    ) -> dict[str, Any]:
+        """Win an event for processing. Check ``begun`` and ``refusal``; a
+        refusal is data (``rate_limited`` with ``retry_after_seconds``,
+        ``thread_cap``, or ``state_<name>``), not an error."""
+        payload: dict[str, Any] = {
+            "op": "attention_begin",
+            "attention_id": attention_id,
+            "consumer": consumer,
+        }
+        if lease_seconds is not None:
+            payload["lease_seconds"] = lease_seconds
+        return self.request(payload)
+
+    def attention_finish(
+        self,
+        *,
+        attention_id: str,
+        consumer: str,
+        outcome: str,
+        response_message_id: int | None = None,
+        note: str | None = None,
+    ) -> dict[str, Any]:
+        """Record ``completed`` (with the posted reply's id), ``declined`` or
+        ``failed`` for an event this consumer is processing."""
+        payload: dict[str, Any] = {
+            "op": "attention_finish",
+            "attention_id": attention_id,
+            "consumer": consumer,
+            "outcome": outcome,
+        }
+        if response_message_id is not None:
+            payload["response_message_id"] = response_message_id
+        if note is not None:
+            payload["note"] = note
+        return self.request(payload)["attention"]
