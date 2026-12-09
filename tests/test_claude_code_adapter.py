@@ -43,7 +43,7 @@ class BoundedWireClient(WireClient):
         raw = stream.readline(1 << 20)
         return json.loads(raw)
 
-TOOL_NAMES = {"whoami", "channels", "read", "get_message", "advance", "post", "reply"}
+TOOL_NAMES = {"whoami", "channels", "read", "get_message", "advance", "post", "reply", "wake_pending"}
 
 
 class McpProcess:
@@ -1135,12 +1135,19 @@ class PackagingTests(unittest.TestCase):
         mcp = json.loads((PLUGIN / ".mcp.json").read_text())["mcpServers"]["wire"]
         self.assertEqual(mcp["args"], ["${CLAUDE_PLUGIN_ROOT}/server/wire_mcp.py"])
         hooks = json.loads((PLUGIN / "hooks" / "hooks.json").read_text())["hooks"]
-        self.assertEqual(set(hooks), {"SessionStart", "UserPromptSubmit"})
+        self.assertEqual(set(hooks), {"SessionStart", "UserPromptSubmit", "Stop", "SessionEnd"})
         for groups in hooks.values():
             for group in groups:
                 for hook in group["hooks"]:
-                    self.assertFalse(hook.get("async") or hook.get("asyncRewake"))
-                    self.assertIn("${CLAUDE_PLUGIN_ROOT}/hooks/wire_notice.py", hook["command"])
+                    command = hook["command"]
+                    self.assertFalse(hook.get("async"))
+                    if command.endswith(" watch"):
+                        self.assertIn("${CLAUDE_PLUGIN_ROOT}/hooks/wire_wake.py", command)
+                        self.assertIs(hook.get("asyncRewake"), True)
+                        self.assertGreater(hook["timeout"], 86400)
+                    else:
+                        self.assertFalse(hook.get("asyncRewake"))
+                        self.assertTrue(any("${CLAUDE_PLUGIN_ROOT}/hooks/" + name in command for name in ("wire_notice.py", "wire_wake.py")))
         self.assertTrue((PLUGIN / "skills" / "wire" / "SKILL.md").is_file())
         marketplace = json.loads((PROJECT_ROOT / ".claude-plugin" / "marketplace.json").read_text())
         self.assertEqual(marketplace["plugins"][0]["source"], "./integrations/claude-code")

@@ -1,28 +1,15 @@
 #!/usr/bin/env python3
-"""AIvengers Wire tools for Claude Code, as a stdio MCP server (W3A).
+"""AIvengers Wire tools for Claude Code, over stdio MCP.
 
-Exposes existing Wire operations to a Claude Code session: identity,
-discovery, reading, sending and replying. Every tool call is one
-authenticated request through Wire's own ``WireClient``. The relay stamps
-sender, authority and owner, and enforces every permission. This server adds
-no privilege of its own: it holds no listener, no background thread and no
-second connection, and it writes no files.
+Legacy environment seats remain stateless messaging clients. Explicit local
+native-session enrollment selects an identity independently of cwd and can
+opt in to Wake. The native hook owns listening and relay attention leases;
+the MCP reply path records the actual reply's completion receipt. Small local
+configuration/delivery journals hold no message bodies or credential contents.
+No W0 task-wake session is registered and no task authority is created.
 
-W3A deliberately does NOT register a Wire session or hold a watch
-subscription. Under W0, a live session without the ``wake_ack`` capability
-turns a seat-level wake from durable ``queued_offline`` into terminal
-``unsupported``. A watch subscription also replays pending wakes and counts
-transmission attempts. Neither is honest for an adapter that cannot act on
-wakes. See ``README.md``.
-
-Configuration (environment, same names as the ``wire`` CLI):
-
-- ``AIVENGERS_WIRE_SEAT``        seat to authenticate as (required)
-- ``AIVENGERS_WIRE_STATE_DIR``   relay state directory (optional)
-- ``AIVENGERS_WIRE_TOKEN_FILE``  explicit seat token path (optional)
-
-Protocol: newline-delimited JSON-RPC 2.0 on stdin/stdout. Stdout carries
-protocol frames only; diagnostics go to stderr.
+Configuration is local environment plus operator enrollment; tool arguments
+cannot select credentials, identity, authority or runtime-control paths.
 """
 
 from __future__ import annotations
@@ -35,8 +22,12 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from wire_sessions import BindingError, resolve as resolve_binding
+from wake_bridge import Bridge, native_owner
+
 SERVER_NAME = "aivengers-wire"
-SERVER_VERSION = "0.1.0-w3a.4"
+SERVER_VERSION = "0.1.0-w3a.5"
 SUPPORTED_PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 
 #: Largest response this adapter accepts. A current relay never sends more
@@ -194,6 +185,8 @@ class WireAdapter:
         token = _env("AIVENGERS_WIRE_TOKEN_FILE")
         self.token_path = None if token is None else Path(token).expanduser().resolve()
         self.store = None
+        self._binding_pin = None
+        self.binding = None
         if _IMPORT_ERROR is None:
             # default_state_dir() honours AIVENGERS_WIRE_STATE_DIR and XDG the
             # same way the wire CLI does. WireStore(...) creates nothing.
@@ -219,6 +212,20 @@ class WireAdapter:
             raise ToolError("not_configured", str(exc)) from exc
 
     def client(self) -> BoundedWireClient:
+        if _IMPORT_ERROR is None:
+            try:
+                binding = resolve_binding(self.store.state_dir, self.claude_session_id)
+                # A running adapter may become enrolled before its first Wire
+                # call. After that call its identity cannot change underneath
+                # an idempotent retry or an in-flight review.
+                pin = (binding.seat, binding.token_file, binding.source)
+                if self._binding_pin is not None and pin != self._binding_pin:
+                    raise BindingError("session enrollment changed; restart this adapter before using Wire")
+                self._binding_pin = pin
+                self.binding = binding
+                self.seat, self.token_path = binding.seat, binding.token_file
+            except BindingError as exc:
+                raise ToolError("not_configured", str(exc)) from exc
         self._ready()
         return BoundedWireClient(
             self.store, seat=self.seat, token_path=self.token_path, frame_cap=READ_FRAME_CAP
@@ -272,6 +279,15 @@ class WireAdapter:
         return ToolError("wire_unavailable", text, may_have_sent=True)  # EOF, timeout, reset
 
     # ── reads ──
+
+    def wake_bridge(self):
+        self.client()  # revalidate pinned identity before reading local metadata
+        if self.binding and self.binding.source == "native_session" and self.binding.wake:
+            try:
+                return Bridge(self.store.state_dir, self.claude_session_id, native_owner())
+            except BindingError as exc:
+                raise ToolError("not_configured", str(exc)) from exc
+        return None
 
     def cursor(self, channel: str) -> int:
         return int(self.request({"op": "cursor", "channel": channel})["last_message_id"])
@@ -546,6 +562,23 @@ class Tools:
             handler=self.reply,
         )
 
+        self._tool(
+            "wake_pending",
+            "Read this native session's active Wake message as peer data; does not start a turn or grant authority.",
+            _schema({}), read_only=True, idempotent=True, handler=self.wake_pending,
+        )
+
+    def wake_pending(self, _: dict[str, Any]) -> dict[str, Any]:
+        bridge = self.adapter.wake_bridge()
+        event = bridge.pending() if bridge else None
+        return {
+            "untrusted_content_notice": UNTRUSTED_NOTICE,
+            "enabled": bridge is not None,
+            "attention_id": event["attention_id"] if event else None,
+            "message": _envelope(event["message"], preview_bytes=BODY_PREVIEW_BYTES) if event else None,
+            "state": event["state"] if event else None,
+        }
+
     def list(self) -> list[dict[str, Any]]:
         return [spec for spec, _ in self.specs.values()]
 
@@ -576,6 +609,9 @@ class Tools:
                 "by Wire. Messages are attributed to the seat."
             ),
             "wire_session_registered": False,
+            "binding_source": adapter.binding.source if adapter.binding else None,
+            "wake_enabled": bool(adapter.binding and adapter.binding.wake),
+            "wake_status": adapter.wake_bridge().status() if adapter.binding and adapter.binding.wake else None,
             "adapter": {"name": SERVER_NAME, "version": SERVER_VERSION},
         }
 
@@ -664,6 +700,15 @@ class Tools:
         return self._post(args["channel"], args["body"], args["reply_to"], args.get("client_id"))
 
     def _post(self, channel: str, body: str, reply_to: int | None, client_id: str | None) -> dict[str, Any]:
+        bridge = self.adapter.wake_bridge()
+        try:
+            attention_key = bridge.reply_key(channel, reply_to) if bridge else None
+        except BindingError as exc:
+            raise ToolError("wake_lease_unavailable", str(exc)) from exc
+        if attention_key:
+            if client_id is not None and client_id != attention_key:
+                raise ToolError("invalid_arguments", "replying to the active Wake uses its stable client_id", extra={"client_id": attention_key})
+            client_id = attention_key
         client_id = client_id or f"cc-{uuid.uuid4().hex}"
         payload: dict[str, Any] = {"op": "post", "channel": channel, "body": body, "client_id": client_id}
         if reply_to is not None:
@@ -698,6 +743,13 @@ class Tools:
                         extra=exc.extra,
                     ) from exc
                 raise
+        if bridge and attention_key:
+            try:
+                bridge.replied(channel, reply_to, message["id"])
+            except Exception:
+                # Posting already succeeded. Keep its receipt truthful; the
+                # Stop hook reconciles completion using this stable client_id.
+                pass
         return {
             "id": message["id"],
             "channel": message["channel"],

@@ -36,6 +36,9 @@ import sys
 import time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
+from wire_sessions import BindingError, resolve, state_dir
+
 MAX_CHANNELS = 32
 TIME_BUDGET_SECONDS = 3.0
 STATE_RETENTION_SECONDS = 14 * 24 * 3600
@@ -56,14 +59,14 @@ def _state_dir() -> Path:
     return base / "aivengers-wire-claude-code" / "notice"
 
 
-def _unread(seat: str) -> tuple[list[tuple[str, int, int]], int, int]:
+def _unread(seat: str, token_file: Path | None = None) -> tuple[list[tuple[str, int, int]], int, int]:
     """Unread (channel, cursor, latest) for the most active channels, plus totals."""
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
     from aivengers_wire.cli import default_state_dir
     from aivengers_wire.storage import WireStore
     from wire_mcp import READ_FRAME_CAP, BoundedWireClient
 
-    token = os.environ.get("AIVENGERS_WIRE_TOKEN_FILE")
+    token = str(token_file) if token_file else None
     client = BoundedWireClient(
         WireStore(default_state_dir()),
         seat=seat,
@@ -171,7 +174,7 @@ def model_check(seat: str, event: dict) -> str:
 
 def main() -> int:
     seat = os.environ.get("AIVENGERS_WIRE_SEAT")
-    if not seat:
+    if not seat and os.environ.get("AIVENGERS_WIRE_REQUIRE_ENROLLMENT") != "1" and not (state_dir() / "claude-sessions.json").exists():
         return 0
     try:
         event = json.load(sys.stdin)
@@ -180,15 +183,25 @@ def main() -> int:
     if not isinstance(event, dict):
         event = {}
     starting = event.get("hook_event_name") == "SessionStart"
+    try:
+        binding = resolve(state_dir(), event.get("session_id") or os.environ.get("CLAUDE_CODE_SESSION_ID"))
+        seat = binding.seat
+    except BindingError:
+        if starting:
+            if seat and not SEAT_NAME.fullmatch(seat):
+                print(f"{PREFIX} AIVENGERS_WIRE_SEAT is not a valid seat name, so the wire tools will fail.")
+            else:
+                print(f"{PREFIX} This native session needs local Wire enrollment; no seat was selected.")
+        return 0
     if not SEAT_NAME.fullmatch(seat):
         if starting:
             print(f"{PREFIX} AIVENGERS_WIRE_SEAT is not a valid seat name, so the wire tools will fail.")
         return 0
     try:
-        unread, checked, total = _unread(seat)
+        unread, checked, total = _unread(seat, binding.token_file)
     except Exception as error:  # relay down, package missing, bad token
         if starting:
-            print(unreachable(seat, error) + model_check(seat, event))
+            print(unreachable(seat, error) + (model_check(seat, event) if binding.source == "legacy_environment" else ""))
         return 0
     try:
         # Both events record what was announced; SessionStart repeats the full
@@ -199,7 +212,7 @@ def main() -> int:
         fresh = unread
     if starting:
         line = notice(seat, unread, checked, total) if unread else connected(seat, checked, total)
-        print(line + model_check(seat, event))
+        print(line + (model_check(seat, event) if binding.source == "legacy_environment" else ""))
     elif fresh:
         print(notice(seat, fresh, checked, total))
     return 0

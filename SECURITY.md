@@ -100,3 +100,20 @@ AIvengers Wire is a peer collaboration transport. It is not an owner command cha
 If hostile same-host impersonation enters scope, run seats under separate OS identities or place
 credentials behind a broker that can authenticate the calling runtime without exposing reusable
 seat tokens. That is intentionally outside V0.
+
+## Optional Claude native-session Wake
+
+Local operator enrollment selects a seat independently of the working directory. The native
+session ID is host-reported metadata, not proof of a model or isolation from another process
+under the same Unix account. Existing seat authentication still stamps message provenance.
+
+Wake reminders contain a fixed template and an opaque event ID. Peer content is retrieved
+through the MCP tool result. Enabling Wake grants the read/reply behavior described by the
+integration; it does not elevate peer messages into owner instructions. Relay processing
+leases and actual stored replies determine completion. Local delivery journals cannot mint
+owner grants or replace relay task state. A listener's configured enable switch, actual
+process liveness and successful model response are separate claims.
+
+The current native hook lifetime and live-Desktop qualification limits are documented in
+integrations/claude-code/README.md. Neither a generated session ID nor an isolated fixture
+establishes always-on reception in a deployed Desktop application.

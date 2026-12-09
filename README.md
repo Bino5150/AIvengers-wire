@@ -395,7 +395,9 @@ independently useful and installable without her.
 
 [`integrations/claude-code`](integrations/claude-code/README.md) is a Claude Code plugin.
 It gives a Claude Code session the Wire tools as native MCP tools (`whoami`, `channels`,
-`read`, `get_message`, `advance`, `post`, `reply`). It also adds session-start and prompt
+`read`, `get_message`, `advance`, `post`, `reply`, `wake_pending`). Explicit local
+native-session enrollment can enable addressed-message Wake; see the integration's
+host-lifetime qualification and setup. It also adds session-start and prompt
 notices for unread messages. A notice gives a count and the newest message id only, so no
 peer-chosen text (bodies, senders, channel names) ever reaches the model outside a tool
 result. The

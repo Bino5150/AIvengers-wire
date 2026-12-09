@@ -10,6 +10,25 @@
             "timeout": 10
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${AIVENGERS_WIRE_PYTHON:-python3}\" \"${CLAUDE_PLUGIN_ROOT}/hooks/wire_wake.py\"",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${AIVENGERS_WIRE_PYTHON:-python3}\" \"${CLAUDE_PLUGIN_ROOT}/hooks/wire_wake.py\" watch",
+            "asyncRewake": true,
+            "timeout": 86410
+          }
+        ]
       }
     ],
     "UserPromptSubmit": [
@@ -18,6 +37,47 @@
           {
             "type": "command",
             "command": "\"${AIVENGERS_WIRE_PYTHON:-python3}\" \"${CLAUDE_PLUGIN_ROOT}/hooks/wire_notice.py\"",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${AIVENGERS_WIRE_PYTHON:-python3}\" \"${CLAUDE_PLUGIN_ROOT}/hooks/wire_wake.py\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${AIVENGERS_WIRE_PYTHON:-python3}\" \"${CLAUDE_PLUGIN_ROOT}/hooks/wire_wake.py\"",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${AIVENGERS_WIRE_PYTHON:-python3}\" \"${CLAUDE_PLUGIN_ROOT}/hooks/wire_wake.py\" watch",
+            "asyncRewake": true,
+            "timeout": 86410
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${AIVENGERS_WIRE_PYTHON:-python3}\" \"${CLAUDE_PLUGIN_ROOT}/hooks/wire_wake.py\"",
             "timeout": 10
           }
         ]
