@@ -43,8 +43,8 @@ State-machine honesty contract (mirrors ``wake.py`` and SECURITY.md)::
 Events are seat-scoped: a seat can only receipt, begin and finish events
 addressed to itself, and can list (read-only) events its own messages caused.
 No operation creates an event and no operation can set ``sender``,
-``authority`` or ``owner``; the embedded message is the same canonical peer
-envelope ``read`` returns (``authority=peer``, ``owner=false``).
+``authority`` or ``owner``; the embedded message is the same canonical
+envelope ``read`` returns, preserving owner/peer authority.
 
 Schema policy: one additive table, ``CREATE TABLE IF NOT EXISTS``,
 ``SCHEMA_VERSION`` unchanged, exactly like the wake tables - an older relay

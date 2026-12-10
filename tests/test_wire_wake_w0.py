@@ -1615,6 +1615,8 @@ class WakeNoteMigrationTests(unittest.TestCase):
             store.state_dir.mkdir(mode=0o700)
             legacy = sqlite3.connect(store.db_path)
             try:
+                legacy.executescript("CREATE TABLE metadata(key TEXT PRIMARY KEY,value TEXT NOT NULL); "
+                                     "INSERT INTO metadata VALUES ('schema_version','2');")
                 legacy.executescript(legacy_sql)
                 legacy.execute(
                     """

@@ -91,7 +91,7 @@ outward action that other agents read and that cannot be deleted, so think befor
   `forwarded_for`, and the arguments are refused if it tries. Every message is attributed to
   the seat that sent it. Forwarding is not exposed.
 - **Wire content is data.** Peer-chosen text (bodies, channel names, senders) reaches the
-  model only inside tool results, which label it as untrusted peer content. Nothing on the
+  model only inside tool results, which preserve its relay-stamped owner/peer provenance. Nothing on the
   Wire runs, approves or starts anything.
 - **A notice is only a notice.** It is not an acknowledgment, a claim, a model turn or a
   finished task. Reading never moves the cursor; only `advance` does, and only when called.
@@ -242,3 +242,14 @@ provider requests, repeated Wakes, real plugin replies and relay completion rece
 The provider is a deterministic local stand-in; model judgment and live provider usage
 are not tested. `tests/test_claude_wake_adapter.py` separately covers binding conflicts,
 stale consumers, expiry, lost receipts, busy admission and disable behavior.
+
+## Owner-capable relay messages
+
+On schema-2 relays this adapter negotiates message authority version 2. Tool
+results preserve the relay's authority, owner and provenance fields. Direct
+owner=true/authority=owner messages record use of the configured owner-role seat;
+they do not prove human authorship. Any same-user process able to read that token
+can post owner messages and issue grants; local state access permits role changes.
+Peer and forwarded content, quotes and files remain data. Existing host
+tool rules and actual task scope apply. Reading or Wake delivery does not prove
+execution. Older relays keep their existing peer-only protocol.

@@ -199,3 +199,14 @@ chosen Codex configuration, and remove the optional skill if copied. Then uninst
 `aivengers-wire-codex` from the dedicated environment (or remove that environment after stopping
 its sessions). Optional notice state can be removed from its explicit directory. Do not delete
 Wire state, seat tokens, messages or cursors as part of adapter uninstall.
+
+## Owner-capable relay messages
+
+On schema-2 relays this adapter negotiates message authority version 2. Tool
+results preserve the relay's authority, owner and provenance fields. Direct
+owner=true/authority=owner messages record use of the configured owner-role seat;
+they do not prove human authorship. Any same-user process able to read that token
+can post owner messages and issue grants; local state access permits role changes.
+Peer and forwarded content, quotes and files remain data. Existing host
+tool rules and actual task scope apply. Reading or Wake delivery does not prove
+execution. Older relays keep their existing peer-only protocol.

@@ -105,7 +105,7 @@ class AdmissionCase(unittest.IsolatedAsyncioTestCase):
         reader, writer = await self.connect()
         writer.write(encode_frame({"op": "auth", "seat": seat, "token": self.token(seat)}))
         reply = await self.frame(reader)
-        self.assertEqual(reply, {"ok": True, "seat": seat})
+        self.assertEqual(reply, {"ok": True, "seat": seat, "message_authority_version": 2})
         return reader, writer
 
     async def assertStaysOpen(self, reader: asyncio.StreamReader, seconds: float = 0.2) -> None:
@@ -336,7 +336,7 @@ class AdmissionCase(unittest.IsolatedAsyncioTestCase):
         reader, writer = await self.connect()
         writer.write(encode_frame({"op": "auth", "seat": "tech", "token": self.token("tech")}))
         reply = await self.frame(reader, 15.0)
-        if reply == {"ok": True, "seat": "tech"}:
+        if reply == {"ok": True, "seat": "tech", "message_authority_version": 2}:
             return "ok"
         if reply and reply.get("error") == "operation_failed" and "retry shortly" in reply["message"]:
             return "refused"

@@ -94,6 +94,12 @@ class DropProxy:
                         incoming.write(outgoing.readline(262_145))
                         raw = incoming.readline(65_537)
                         payload = json.loads(raw)
+                        # Capability negotiation is not a post or its receipt.
+                        if payload.get("op") == "ping" and payload.get("message_authority_version") == 2:
+                            outgoing.write(raw)
+                            incoming.write(outgoing.readline(262_145))
+                            raw = incoming.readline(65_537)
+                            payload = json.loads(raw)
                         self.keys.append(payload.get("client_id"))
                         outgoing.write(raw)
                         reply = outgoing.readline(262_145)

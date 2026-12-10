@@ -36,7 +36,7 @@ from .protocol import (
 )
 from .peercred import peer_credentials
 from .storage import PeerCredentials, Seat, WireStore
-from .wake import MAX_WAKE_LIST_LIMIT
+from .wake import MAX_WAKE_LIST_LIMIT, _validated_task_ref
 
 LOG = logging.getLogger("aivengers_wire")
 
@@ -272,6 +272,7 @@ class WireServer:
         # never across an await, so registration plus watermark capture is
         # atomic with respect to message persistence.
         self._subscribers: dict[Any, _Subscription] = {}
+        self._owner_readers: set[Any] = set()
 
     @property
     def unauthenticated_connections(self) -> int:
@@ -480,13 +481,14 @@ class WireServer:
             # Authenticated: from here the connection no longer counts against
             # the unauthenticated limits and is not subject to the deadline.
             del self._pending[writer]
-            await self._send(writer, {"ok": True, "seat": seat.name})
+            await self._send(writer, {"ok": True, "seat": seat.name, "message_authority_version": 2})
 
             while True:
                 request = await self._read_request(reader)
                 if request is None:
                     return
                 response = self._dispatch(request, seat=seat, peer=peer, writer=writer)
+                self._require_owner_reader(writer, response)
                 committed = (
                     response["message"]
                     if isinstance(response.get("message"), dict)
@@ -542,6 +544,7 @@ class WireServer:
         finally:
             self._unsubscribe(writer)
             self._pending.pop(writer, None)
+            self._owner_readers.discard(writer)
             await self._close_writer(writer)
 
     async def _flush_response(self, writer: Any, committed: dict[str, Any] | None) -> bool:
@@ -578,6 +581,19 @@ class WireServer:
             raise AuthenticationError("invalid seat credentials")
         return self.store.authenticate(seat_name, token)
 
+    @staticmethod
+    def _has_owner_message(value: Any) -> bool:
+        if isinstance(value, dict):
+            return (value.get("authority") == "owner" and value.get("owner") is True) or any(
+                WireServer._has_owner_message(v) for v in value.values())
+        if isinstance(value, (list, tuple)):
+            return any(WireServer._has_owner_message(v) for v in value)
+        return False
+
+    def _require_owner_reader(self, writer: Any, value: Any) -> None:
+        if writer not in self._owner_readers and self._has_owner_message(value):
+            raise WireError("owner messages require message_authority_version=2; update this reader")
+
     def _dispatch(
         self,
         request: dict[str, Any],
@@ -586,7 +602,27 @@ class WireServer:
         peer: PeerCredentials,
         writer: Any,
     ) -> dict[str, Any]:
+        request = dict(request)
+        version = request.pop("message_authority_version", None)
+        if version is not None:
+            if type(version) is not int or version != 2:
+                raise ProtocolError("message_authority_version must be 2")
+            self._owner_readers.add(writer)
         op = request.get("op")
+        if op == "task_issue":
+            require_exact_keys(request, required={"op", "task_id", "channel", "title", "body"},
+                               optional={"scope", "assigned_to", "reviewer"})
+            if writer not in self._owner_readers:
+                raise WireError("task issuance requires message_authority_version=2")
+            return self.store.issue_task(seat=seat, peer=peer, **{k:v for k,v in request.items() if k != "op"})
+        if op == "task_get":
+            require_exact_keys(request, required={"op", "task_id"})
+            task_id = _validated_task_ref(request["task_id"])
+            return {"task": self.store.get_task(task_id)}
+        if op == "task_cancel":
+            require_exact_keys(request, required={"op", "task_id"}, optional={"reason"})
+            task_id = _validated_task_ref(request["task_id"])
+            return {"task": self.store.cancel_task(task_id=task_id, reason=request.get("reason"), owner_seat=seat)}
         if op == "ping":
             require_exact_keys(request, required={"op"})
             return {"status": "ready", "seat": seat.name}
@@ -620,6 +656,7 @@ class WireServer:
                 reply_to=reply_to,
                 forwarded_for=forwarded_for,
                 client_id=client_id,
+                allow_owner=writer in self._owner_readers,
             )
             return {"message": message}
         if op == "read":
@@ -719,6 +756,11 @@ class WireServer:
                 cursor_field_b="target_seat",
                 single_row_budget=MAX_RESPONSE_FRAME_BYTES,
             )
+        if op in ("attention_ack", "attention_begin", "attention_finish") and writer not in self._owner_readers:
+            attention_id = _attention_id_arg(request.get("attention_id"))
+            with self.store.connect() as db:
+                self.store._owned_attention(db, seat, attention_id)
+                self._require_owner_reader(writer, self.store._attention_view(db, attention_id))
         if op == "attention_ack":
             require_exact_keys(request, required={"op", "attention_id"})
             return {
@@ -1127,6 +1169,9 @@ class WireServer:
                 and channel not in subscription.channels
             ):
                 continue
+            if message.get("owner") and writer not in self._owner_readers:
+                self._drop_subscriber_now(writer, message["id"], reason="owner_protocol_required")
+                continue
             transport = writer.transport
             buffered = 0 if transport is None else transport.get_write_buffer_size()
             if buffered + len(frame) > SUBSCRIBER_BUFFER_LIMIT:
@@ -1152,6 +1197,9 @@ class WireServer:
             frame = encode_frame({"ok": True, "event": "attention", "attention": event})
             for writer, subscription in list(self._subscribers.items()):
                 if not subscription.attention or subscription.seat != event["target_seat"]:
+                    continue
+                if self._has_owner_message(event) and writer not in self._owner_readers:
+                    self._drop_subscriber_now(writer, event["attention_id"], reason="owner_protocol_required")
                     continue
                 transport = writer.transport
                 buffered = 0 if transport is None else transport.get_write_buffer_size()

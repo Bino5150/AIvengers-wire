@@ -285,6 +285,17 @@ class ProtocolSurfaceTests(AdapterTestCase):
 
 
 class TwoSessionExchangeTests(AdapterTestCase):
+    def test_human_owner_input_survives_native_tool_result(self):
+        self.store.set_seat_role("alice", "owner")
+        owner = WireClient(self.store, seat="alice", owner_messages=True)
+        source = owner.request({"op":"post", "channel":"general", "body":"human instruction"})["message"]
+        bob = self.adapter("bob", "owner-read")
+        result = bob.call("read", {"channel":"general"})
+        self.assertTrue(result["messages"][0]["owner"])
+        self.assertEqual(result["messages"][0]["authority"], "owner")
+        self.assertEqual(result["messages"][0]["id"], source["id"])
+        self.assertIn("cannot verify human authorship", result["untrusted_content_notice"])
+
     def test_two_sessions_exchange_with_correct_attribution(self) -> None:
         alice = self.adapter("alice", "claude-session-a")
         bob = self.adapter("bob", "claude-session-b")
@@ -1044,6 +1055,21 @@ class ClassificationUnitTests(unittest.TestCase):
         exc = exc if exc is not None else module.WireError("wire operation failed")
         error = module.WireAdapter._classify(client, exc, str(exc))
         return module, (error.kind, error.may_have_sent)
+
+    def test_failed_capability_ping_is_not_an_unknown_post(self):
+        from unittest.mock import Mock
+        client = self.module.BoundedWireClient(WireStore(Path("/unused-fixture")), seat="alice", owner_messages=True)
+        stream = Mock()
+        stream.write.side_effect = lambda frame: len(frame)
+        stream.readline.return_value = b'{"ok":false,"error":"operation_failed","message":"fixture refusal"}\n'
+        client._write(stream, {"op":"auth", "seat":"alice", "token":"synthetic"})
+        with self.assertRaises(self.module.WireError) as caught:
+            client._negotiate_authority(stream, {"ok":True, "message_authority_version":2})
+        self.assertEqual(client.writes, 1)
+        self.assertFalse(client.sent)
+        self.assertIsNone(client.reply)
+        classified = self.module.WireAdapter._classify(client, caught.exception, str(caught.exception))
+        self.assertFalse(classified.may_have_sent)
 
     def test_each_phase(self) -> None:
         module = self.module

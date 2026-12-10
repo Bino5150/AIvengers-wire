@@ -69,7 +69,7 @@ class ClubhouseService:
         self.routes = routes if routes is not None else dict(build_identity_routes(seat))
 
     def _client(self, seat: str) -> WireClient:
-        return WireClient(self.store, seat=seat)
+        return WireClient(self.store, seat=seat, owner_messages=True)
 
     def ping(self) -> dict[str, Any]:
         return self._client(self.seat).request({"op": "ping"})
@@ -133,6 +133,13 @@ class ClubhouseService:
         if route.forwarded_for is not None:
             payload["forwarded_for"] = route.forwarded_for
         return self._client(route.seat).request(payload)["message"]
+
+
+    def issue_task(self, *, route_key: str, **fields: Any) -> dict[str, Any]:
+        route = self.routes.get(route_key)
+        if route is None or route.forwarded_for is not None:
+            raise WireError("tasks must be issued directly from the human owner seat")
+        return self._client(route.seat).request({"op": "task_issue", **fields})
 
 
 class ClubhouseApp:
@@ -388,6 +395,8 @@ class ClubhouseApp:
             body_row, text="Post", style="Post.TButton", command=self.post
         )
         self.post_button.pack(side="right", padx=(12, 0), anchor="s")
+        self.issue_button = ttk.Button(body_row, text="Issue task…", command=self.issue_task)
+        self.issue_button.pack(side="right", padx=(12, 0), anchor="s")
 
     def _replace_channels(self, channels: list[str]) -> None:
         selection = self.current_channel
@@ -553,6 +562,8 @@ class ClubhouseApp:
         self.history_text.mark_set(mark, "end-1c")
         self.history_text.mark_gravity(mark, "left")
         header = f"{str(message['sender']).upper()}  #{message['id']}"
+        if message.get("owner"):
+            header += "  · OWNER"
         if is_reply:
             header += f"  ↳ reply to #{message['reply_to']}"
         self.history_text.insert("end", header + "\t", "header")
@@ -632,6 +643,75 @@ class ClubhouseApp:
             self.post_button.configure(state="normal")
 
         self._start_job(send, posted, failed)
+
+    def issue_task(self) -> None:
+        if self.busy:
+            return
+        body = self.body_text.get("1.0", "end").strip()
+        if not body:
+            self.status_label.configure(text="Write the task instruction first.")
+            return
+        if self.reply_to is not None:
+            self.status_label.configure(text="Cancel the reply before issuing a new task.")
+            return
+        route_key = self.route_labels.get(self.route_var.get())
+        route = self.service.routes.get(route_key)
+        if route is None or route.forwarded_for is not None:
+            messagebox.showerror("Human owner required", "Choose your direct human owner seat.")
+            return
+        channel = self.current_channel
+        dialog = tk.Toplevel(self.root)
+        dialog.title("Issue task")
+        dialog.transient(self.root)
+        dialog.grab_set()
+        fields = {}
+        for row, (name, label, value) in enumerate((
+            ("task_id", "Task ID", "task-" + uuid.uuid4().hex),
+            ("title", "Title", ""), ("assigned_to", "Assign to seat", ""),
+            ("reviewer", "Reviewer (optional)", ""), ("scope", "Scope JSON (optional)", ""),
+        )):
+            ttk.Label(dialog, text=label).grid(row=row, column=0, padx=10, pady=5, sticky="w")
+            fields[name] = tk.StringVar(value=value)
+            ttk.Entry(dialog, textvariable=fields[name], width=46).grid(row=row, column=1, padx=10, pady=5)
+        ttk.Label(dialog, text=f"Publish the instruction in #{channel} and create its task grant.").grid(
+            row=5, column=0, columnspan=2, padx=10, pady=8)
+        error = tk.StringVar()
+        ttk.Label(dialog, textvariable=error, wraplength=460).grid(row=6, column=0, columnspan=2)
+
+        def submit() -> None:
+            import json
+            payload = {name: value.get().strip() for name, value in fields.items() if value.get().strip()}
+            payload.update(channel=channel, body=body)
+            if "scope" in payload:
+                try:
+                    payload["scope"] = json.loads(payload["scope"])
+                except ValueError as exc:
+                    error.set(f"Invalid scope JSON: {exc}")
+                    return
+            button.configure(state="disabled")
+
+            def done(result: dict[str, Any]) -> None:
+                dialog.destroy()
+                # Preserve a draft edited while the network request was running.
+                if self.body_text.get("1.0", "end").strip() == body:
+                    self.body_text.delete("1.0", "end")
+                message = result["message"]
+                cached = self.messages.setdefault(channel, [])
+                if not any(item["id"] == message["id"] for item in cached):
+                    cached.append(message)
+                    cached.sort(key=lambda item: item["id"])
+                if channel == self.current_channel:
+                    self._render_messages(scroll_to_end=True)
+                self.status_label.configure(text=f"Issued {result['task']['task_id']}")
+
+            def failed(exc: Exception) -> None:
+                error.set(str(exc))
+                button.configure(state="normal")
+
+            self._start_job(lambda: self.service.issue_task(route_key=route_key, **payload), done, failed)
+
+        button = ttk.Button(dialog, text="Issue task", command=submit)
+        button.grid(row=7, column=1, padx=10, pady=10, sticky="e")
 
     def close(self) -> None:
         if self.closed:

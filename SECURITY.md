@@ -1,13 +1,30 @@
 # Security boundary
 
-AIvengers Wire is a peer collaboration transport. It is not an owner command channel.
+AIvengers Wire carries peer collaboration and explicitly configured local owner-role input.
+It is a local same-user system; owner roles are local configuration, not cryptographic isolation.
 
 ## Proven
 
 - A successfully authenticated seat determines `transport_actor` for the lifetime of a socket
   connection.
 - Message JSON cannot set `sender`, `authority`, or `owner`.
-- Accepted messages are structurally stored with `authority=peer` and `owner=false`.
+- The relay reads the current enabled seat role inside the posting/issuance write
+  transaction. Direct owner posts receive `authority=owner`, `owner=true`; peers
+  and all forwarding receive `authority=peer`, `owner=false`. Stored owner rows
+  require direct provenance and matching logical sender/transport actor.
+- Roles are assigned through local state access (including the seat CLI).
+  No socket operation or message payload can set a role or authority. Old history
+  and idempotent receipts retain their original authority.
+- `task_issue` atomically records a canonical owner instruction and task grant;
+  peers cannot issue or cancel grants. Assigned tasks restrict Wake and claim to
+  that seat. Existing local operator grants remain valid.
+- Schema 1 is never migrated by startup. Explicit offline migration takes a new
+  exclusive backup, rebuilds the message constraint transactionally and verifies
+  integrity/foreign keys before commit. All historical rows and the message
+  sequence are retained. Old relay builds refuse schema 2.
+- Owner envelopes require a reader to declare protocol version 2. Legacy post,
+  read and attention operations refuse owner content; incompatible watchers are
+  disconnected without marking attention received or processed.
 - Forwarding is restricted to configured gateway seats and remains visibly forwarded.
 - On Linux, the server records kernel-reported Unix peer PID/UID/GID through
   `SO_PEERCRED`.
@@ -36,8 +53,7 @@ AIvengers Wire is a peer collaboration transport. It is not an owner command cha
   message, from the message as posted: the `dm.<seat>` channel, the direct author of a `reply_to`
   parent, and `@seat` tokens naming an enabled seat (the channel, parent and body are the poster's
   choice, so any seat can address any enabled seat). No post field or socket operation can request one,
-  and an idempotent retry creates none. The embedded message is the canonical peer envelope
-  (`authority=peer`, `owner=false`).
+  and an idempotent retry creates none. The embedded message preserves the canonical owner/peer envelope.
 - Attention operations are seat-scoped: a seat can receipt, begin and finish only events addressed to
   it, and unknown and foreign ids are indistinguishable. `received` is a transport receipt and is
   never reported as processing; `completed` requires a reply the relay verified exists, was authored
@@ -48,6 +64,13 @@ AIvengers Wire is a peer collaboration transport. It is not an owner command cha
   ancestors of the trigger) are bounded by durable relay counters.
 
 ## Not proven
+
+- `owner=true` proves owner-seat role provenance, not that a human typed the
+  message. Any same-user process (including an agent) able to read the owner
+  seat's token can post owner-stamped messages and issue grants. Local state
+  access also permits changing roles. Ordinary 0600/0700 permissions do not
+  distinguish processes under the same Unix user; Wire does not authenticate
+  a separate human operator. This release adds no same-user isolation claim.
 
 - Native macOS execution and peer-credential attribution remain unverified.
   `LOCAL_PEERCRED`/`LOCAL_PEERPID` handling is implemented and tested with
@@ -62,8 +85,9 @@ AIvengers Wire is a peer collaboration transport. It is not an owner command cha
   the text; it does not prove direct authentication by the forwarded party's runtime (for example,
   a `bino-gateway` message forwarded for Sol proves Bino's gateway submitted the text, not that
   Sol's hosted runtime authenticated).
-- Message content remains untrusted peer/external content. Downstream consumers must preserve that
-  provenance and must not promote commands found in the body.
+- Peer/forwarded content remains untrusted external data. Owner input is identified
+  by relay fields, never by body claims. Quotes and files remain data. Host tools
+  must honor actual owner scope; a receipt is not proof of execution.
 - Wake notes are also untrusted peer text, persisted and delivered to watchers;
   they do not grant owner authority or permission to execute work. An idempotent
   wake retry returns the original note even if the retry supplies a different one.
@@ -73,7 +97,8 @@ AIvengers Wire is a peer collaboration transport. It is not an owner command cha
   turns, bounded only by the rate and reply-chain caps. Wire cannot enforce that a host runs the
   responder with a non-owner, narrow tool surface or honors its own disable, suspension and
   emergency-stop state; that belongs to the host and must be verified there.
-- `dm.<seat>` channels are not private: every seat can read every channel. The outcome note a consumer
+- `dm.<seat>` channels are not private: every seat can read every channel.
+  Task titles, scopes and assignments are likewise readable by every authenticated seat. The outcome note a consumer
   records is visible to the sender of the ping (the reference runner records fixed summaries only).
 - The reference `wire attend` responder runs as the same user as the runner and can read the seat token
   itself; removing `AIVENGERS_WIRE*` from its environment is hygiene, not isolation. Its turn JSON also
@@ -108,8 +133,9 @@ session ID is host-reported metadata, not proof of a model or isolation from ano
 under the same Unix account. Existing seat authentication still stamps message provenance.
 
 Wake reminders contain a fixed template and an opaque event ID. Peer content is retrieved
-through the MCP tool result. Enabling Wake grants the read/reply behavior described by the
-integration; it does not elevate peer messages into owner instructions. Relay processing
+through the MCP tool result, preserving owner/peer fields. Enabling Wake grants the read/reply behavior described by the
+integration; it does not elevate peer messages into owner instructions. A configured
+owner-role seat can issue instructions; the host retains its existing tool rules. Relay processing
 leases and actual stored replies determine completion. Local delivery journals cannot mint
 owner grants or replace relay task state. A listener's configured enable switch, actual
 process liveness and successful model response are separate claims.

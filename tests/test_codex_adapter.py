@@ -35,6 +35,26 @@ class CodexAdapterTests(unittest.TestCase):
         self.assertEqual(caught.exception.payload["error"], kind)
         return caught.exception.payload
 
+    def test_transport_keeps_maximum_legal_payload_after_negotiation(self):
+        from aivengers_wire.protocol import MAX_FRAME_BYTES, encode_frame
+        payload = {"op":"post", "channel":"general", "body":"", "client_id":"codex-boundary"}
+        budget = MAX_FRAME_BYTES - len(encode_frame(payload))
+        payload["body"] = "é" * (budget // 2) + "x" * (budget % 2)
+        self.assertEqual(len(encode_frame(payload)), MAX_FRAME_BYTES)
+        result = self.a.transport.request(payload)
+        self.assertEqual(result["message"]["body"], payload["body"])
+        self.assertFalse(result["message"]["owner"])
+
+    def test_owner_message_is_preserved_and_classified(self):
+        from aivengers_wire.client import WireClient
+        self.relay.store.set_seat_role("ordinary", "owner")
+        client = WireClient(self.relay.store, seat="ordinary", owner_messages=True)
+        client.request({"op":"post", "channel":"general", "body":"owner instruction"})
+        result = self.a.call("wire_read", {"channel":"general"})
+        self.assertEqual(result["trust"], "relay_classified_content")
+        self.assertTrue(result["messages"][0]["owner"])
+        self.assertEqual(result["messages"][0]["authority"], "owner")
+
     def test_authenticated_seat_and_no_wake_claims(self):
         for a, seat in [(self.a, "codex-a"), (self.b, "codex-b")]:
             r = a.call("wire_identity", {})
@@ -86,6 +106,19 @@ class CodexAdapterTests(unittest.TestCase):
         self.error("wire_rejected", self.post, body="changed")
         with self.relay.store.connect() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM messages").fetchone()[0],1)
+
+    def test_lost_capability_reply_does_not_report_unknown_post(self):
+        auth = {"ok":True, "seat":"codex-a", "message_authority_version":2}
+        lost = AdapterError("invalid_response", "fixture lost capability reply")
+        with patch("wire_codex.adapter.socket.socket") as factory, \
+                patch("wire_codex.adapter.load_token", return_value="synthetic"), \
+                patch.object(self.a.transport, "_receive", side_effect=[auth, lost]):
+            self.error("invalid_response", self.a.call, "wire_post",
+                       {"channel":"general", "body":"not sent", "client_id":"lost-ping"})
+            sent = factory.return_value.__enter__.return_value.sendall.call_args_list
+            self.assertEqual([json.loads(call.args[0])["op"] for call in sent], ["auth", "ping"])
+        with self.relay.store.connect() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM messages").fetchone()[0], 0)
 
     def test_dropped_committed_response_retry_keeps_key(self):
         with DropProxy(self.relay, 1) as proxy:

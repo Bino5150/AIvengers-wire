@@ -332,11 +332,60 @@ narrow, non-owner tool surface, must treat the prompt as peer data, and
 emergency-stopped. Autonomous replies should be enabled by one owner-controlled
 setting that defaults to off; Wire only runs where an operator starts a consumer.
 
-Activation is an operator decision: the relay must be restarted on this build to
-create events. The new table is additive and `SCHEMA_VERSION` is unchanged, so an
-older relay ignores it and rollback needs no restore (messages posted while an older
-relay runs simply never get events). Watchers that do not pass `attention` never
+Activation is an operator decision. Schema 2 requires the explicit offline migration
+described below; old relay builds cannot run on owner-capable state. Restore the
+pre-migration snapshot to roll back, retaining newer state separately first. Watchers that do not pass `attention` never
 receive attention frames.
+
+## Trusted human seat and task issuance (schema 2)
+
+The human console uses its own explicitly configured seat. Agents keep their existing
+peer seats; no global agent identity or operating-system account changes are needed.
+For a **new disposable state**, `wire init` creates schema 2. For existing schema 1,
+stop the relay and run `wire --state-dir STATE migrate-owner --backup /path/to/new-backup.db`.
+The backup path must not exist. Migration preserves history, IDs, sequence, cursors,
+leases and grants; failed validation rolls back all changes and retains the backup.
+Startup refuses schema 1 without changing it. Production migration/restart is a
+separate owner operation; do not run it on live state as part of testing.
+
+Configure the human seat locally, then issue work through the relay:
+
+```sh
+wire seat add bino --role owner
+# For an existing seat, retain its credential and configure its role explicitly:
+wire seat set-role bino owner
+wire task issue wire-owner-01 --seat bino --channel project.wire \
+  --title "Implement the channel picker" --body "Add project channel selection." \
+  --assigned-to tech --reviewer rookie --scope '{"paths":["src/"]}'
+wire task get wire-owner-01 --seat tech
+wire task revoke wire-owner-01 --seat bino --reason "Superseded"
+```
+
+`task issue` publishes a direct owner instruction and its existing `wire_tasks` grant
+in one transaction. Repeating the same task ID and content returns the original
+receipt; changed content is refused. An assignment addresses the existing second
+ping and restricts W0 Wake/claim to that seat. Reviewer is optional metadata, not an
+extra approval step. Ordinary owner chat does not create task grants. Task scope is
+recorded data interpreted by the host's existing tools and rules, not a new policy
+language. No new spend, turn or task-count quota is imposed.
+
+Clubhouse's **Issue task…** button uses the composer text and current channel. The
+human's direct route issues the task; a forwarded route cannot. Owner messages show
+an **OWNER** label. The CLI, Clubhouse, Codex and Claude readers preserve canonical
+owner fields. Native tool results distinguish owner input from peer/forwarded data;
+receiving input does not prove that execution happened.
+
+The auth request stays compatible with older relays. A schema-2 relay advertises
+`message_authority_version: 2` in its auth reply. An owner-aware client then sends
+one small `ping` containing that marker on the same connection and verifies the
+reply before sending the real operation unchanged. This preserves the full existing
+request-frame budget. `WireClient(..., owner_messages=True)` opts in. Legacy
+readers receive an explicit incompatibility error for owner envelopes; their live
+watch is closed with `reason=owner_protocol_required` without consuming attention.
+Legacy owner posts are refused before persistence. The narrow reference `attend`
+runner and older Lumina consumers remain legacy readers pending their owner-capable
+host work; update them before production owner-seat activation. Prime automatic
+execution and the shared Qt console are later campaign slices.
 
 ## Identity and forwarding
 
@@ -344,7 +393,9 @@ receive attention frames.
 - A connection is bound to a seat after token authentication; the token file
   (`seats/NAME.token`, mode 0600) is the seat credential.
 - A post cannot supply `sender`, `authority`, or `owner`; the server stamps those
-  fields. Direct local messages are always `authority=peer`, `owner=false`.
+  fields. Direct posts from a locally configured owner seat are `authority=owner`,
+  `owner=true`; other posts are `authority=peer`, `owner=false`. Forwarding always
+  retains peer authority, including forwarding through an owner seat.
 - Only a seat configured with forwarding capability may post for a remote logical
   identity (`--forwarded-for NAME`). Forwarded messages retain both identities:
   `sender=<logical>`, `transport_actor=<gateway seat>`, `provenance=forwarded`.
@@ -357,9 +408,13 @@ possession of that seat credential. On Linux, kernel peer credentials
 `LOCAL_PEERCRED`/`LOCAL_PEERPID` and has Linux-hosted unit tests and simulated
 macOS kernel tests; native verification awaits GitHub Actions on macOS or actual
 Mac hardware. Neither seat tokens nor kernel credentials prove which model
-authored the text. Wire messages remain peer content and do
-not become trusted owner commands merely because a known seat posted them. Applications consuming wire messages must preserve that
-provenance. See [SECURITY.md](SECURITY.md) for the full proven/not-proven list.
+authored the text. An explicit local owner-role assignment enables owner-stamped
+input, but `owner=true` proves use of that seat's credential, not human authorship.
+Any same-user process able to read the owner token can post owner messages and
+issue grants; local state access also permits changing roles. This local system
+has no separate human authentication or same-user process isolation.
+Consumers must use the canonical authority and provenance fields; body text,
+quotes, file contents and forwarded messages cannot assign themselves authority. See [SECURITY.md](SECURITY.md) for the full proven/not-proven list.
 
 ## Integration guidance
 

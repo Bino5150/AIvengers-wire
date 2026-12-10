@@ -8,9 +8,8 @@ smallest durable foundation for agent wake:
   agent's background session, a gateway relay, a test fake), never a model
   claim and never an OS process id.
 - ``wire_tasks``     — owner-granted work items. Rows can only be created
-  locally by the operator (``wire task add``) or by test fixtures; there is
-  deliberately NO socket operation that creates tasks, so a peer message can
-  never mint owner authority.
+  locally by the operator (``wire task add``), or atomically with a canonical
+  owner instruction (``task_issue``). Peer messages cannot mint owner authority.
 - ``wire_wakes``     — durable wake intents referencing an existing task.
   A wake is a notification with a target, not an authorization and not a
   resume. The state machine records exactly what happened and nothing more.
@@ -37,12 +36,10 @@ Every other outcome is recorded as exactly what it is: expired, cancelled,
 ambiguous, failed. Unknown stays unknown; offline stays offline;
 unsupported stays unsupported.
 
-Schema policy: the three tables are added with ``CREATE TABLE IF NOT EXISTS``
-and ``SCHEMA_VERSION`` is deliberately left at 1 for W0. Old relay code
-ignores unknown tables; new code creates them on first run; rolling the
-daemon back to pre-wake code keeps working. A real release must decide the
-version/migration story explicitly (see the W0 report) — silently bumping
-the version here would strand a rollback.
+Schema policy: schema 2 explicitly migrates the v1 message constraint and
+preserves existing W0 state. Task rows gain a source backlink, assignee and
+reviewer; legacy operator-local grants keep null values for those fields.
+
 """
 
 from __future__ import annotations
@@ -159,7 +156,10 @@ CREATE TABLE IF NOT EXISTS wire_tasks (
     claimed_by_session TEXT REFERENCES wire_sessions(session_id),
     claimed_at TEXT,
     completed_at TEXT,
-    outcome_note TEXT
+    outcome_note TEXT,
+    owner_source_message_id INTEGER REFERENCES messages(id),
+    assigned_to TEXT REFERENCES seats(name),
+    reviewer TEXT REFERENCES seats(name)
 );
 
 CREATE TABLE IF NOT EXISTS wire_wakes (
@@ -309,6 +309,9 @@ def _wake_dict(row: sqlite3.Row) -> dict[str, Any]:
 def _task_dict(row: sqlite3.Row) -> dict[str, Any]:
     return {
         "task_id": row["task_id"],
+        "owner_source_message_id": row["owner_source_message_id"],
+        "assigned_to": row["assigned_to"],
+        "reviewer": row["reviewer"],
         "title": row["title"],
         "scope": json.loads(row["scope"]) if row["scope"] else None,
         "owner_granted": bool(row["owner_granted"]),
@@ -608,7 +611,7 @@ class WakeStoreMixin:
             and _lease_is_live(row["lease_expires_at"], now)
         ]
 
-    # ── tasks (operator-local creation only; no socket op creates these) ──
+    # ── tasks (local operator grants and authenticated owner issuance) ──
 
     def add_task(
         self,
@@ -661,11 +664,13 @@ class WakeStoreMixin:
             ).fetchall()
         return [_task_dict(row) for row in rows]
 
-    def cancel_task(self, *, task_id: str, reason: str | None = None) -> dict[str, Any]:
+    def cancel_task(self, *, task_id: str, reason: str | None = None, owner_seat: Seat | None = None) -> dict[str, Any]:
         """Operator-local revocation. Defeats pending wakes at claim time."""
         note = _validated_optional_text(reason, field="reason", limit=MAX_NOTE_CHARS)
         with self.connect() as conn:
             _begin_immediate(conn)
+            if owner_seat is not None and self._seat_role(conn, owner_seat.name) != "owner":
+                raise WireError("only a locally configured owner seat can cancel tasks")
             row = conn.execute(
                 "SELECT * FROM wire_tasks WHERE task_id = ?", (task_id,)
             ).fetchone()
@@ -818,6 +823,8 @@ class WakeStoreMixin:
                         )
                     return _wake_dict(existing), "duplicate", []
 
+            if task_row["assigned_to"] is not None and task_row["assigned_to"] != target:
+                raise WireError("task is assigned to a different seat")
             if task_row["state"] != "open":
                 raise WireError(f"task {ref!r} is {task_row['state']}, not open")
 
@@ -1359,6 +1366,8 @@ class WakeStoreMixin:
                 ).fetchone()
                 if task_row is None:
                     failure = "wake references a missing task"
+                elif task_row["assigned_to"] is not None and task_row["assigned_to"] != seat.name:
+                    failure = "task is assigned to a different seat"
                 elif task_row["state"] != "open":
                     conn.execute(
                         """

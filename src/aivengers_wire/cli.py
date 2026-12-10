@@ -68,6 +68,7 @@ def _client(args: argparse.Namespace, store: WireStore) -> WireClient:
     return WireClient(
         store,
         seat=seat,
+        owner_messages=True,
         token_path=None if token_path is None else Path(token_path).expanduser().resolve(),
     )
 
@@ -109,6 +110,12 @@ def build_parser() -> argparse.ArgumentParser:
     seat_add = seat_sub.add_parser("add", help="add a seat without rotating existing credentials")
     seat_add.add_argument("name")
     seat_add.add_argument("--can-forward", action="store_true")
+    seat_add.add_argument("--role", choices=("peer", "owner"), default="peer")
+    role = seat_sub.add_parser("set-role", help="locally configure a seat's human owner role")
+    role.add_argument("name")
+    role.add_argument("role", choices=("peer", "owner"))
+    migrate = subparsers.add_parser("migrate-owner", help="offline schema 1 to 2 migration; relay must be stopped")
+    migrate.add_argument("--backup", type=Path, required=True)
 
     subparsers.add_parser("serve", help="run the foreground Unix-socket relay")
 
@@ -261,11 +268,11 @@ def build_parser() -> argparse.ArgumentParser:
     wake_list.add_argument("--after-wake-id")
 
     task = subparsers.add_parser(
-        "task", help="manage owner-granted tasks (local operator only)"
+        "task", help="issue and manage owner-granted tasks"
     )
     task_sub = task.add_subparsers(dest="task_command", required=True)
     task_add = task_sub.add_parser(
-        "add", help="create a task grant locally; never creatable over the socket"
+        "add", help="create a legacy local operator grant"
     )
     task_add.add_argument("task_id")
     task_add.add_argument("--title", required=True)
@@ -276,6 +283,23 @@ def build_parser() -> argparse.ArgumentParser:
     )
     task_cancel.add_argument("task_id")
     task_cancel.add_argument("--reason")
+
+    issue = task_sub.add_parser("issue", help="publish a human instruction and its task grant atomically")
+    _add_client_options(issue)
+    issue.add_argument("task_id")
+    issue.add_argument("--channel", default="general")
+    issue.add_argument("--title", required=True)
+    issue.add_argument("--body", required=True)
+    issue.add_argument("--scope", help="JSON object describing the authorized scope")
+    issue.add_argument("--assigned-to")
+    issue.add_argument("--reviewer")
+    get = task_sub.add_parser("get", help="read a task from the relay")
+    _add_client_options(get)
+    get.add_argument("task_id")
+    revoke = task_sub.add_parser("revoke", help="cancel a relay task as the human owner")
+    _add_client_options(revoke)
+    revoke.add_argument("task_id")
+    revoke.add_argument("--reason")
 
     return parser
 
@@ -329,10 +353,18 @@ def execute(args: argparse.Namespace) -> int:
         )
         return 0
 
+    if args.command == "migrate-owner":
+        _emit(store.migrate_owner_schema(backup_path=args.backup), as_json=args.json)
+        return 0
+    if args.command == "seat" and args.seat_command == "set-role":
+        store.initialize()
+        _emit(store.set_seat_role(validate_name(args.name, field="seat"), args.role), as_json=args.json)
+        return 0
+
     if args.command == "seat" and args.seat_command == "add":
         store.initialize()
         name = validate_name(args.name, field="seat")
-        path = store.add_seat(name, can_forward=args.can_forward)
+        path = store.add_seat(name, can_forward=args.can_forward, role=args.role)
         _emit(
             {"seat": name, "token_file": str(path), "can_forward": args.can_forward},
             as_json=args.json,
@@ -372,6 +404,24 @@ def execute(args: argparse.Namespace) -> int:
         _emit({"task": task} if args.json else task, as_json=args.json)
         return 0
     client = _client(args, store)
+    if args.command == "task":
+        payload = {"op": {"issue": "task_issue", "get": "task_get", "revoke": "task_cancel"}[args.task_command],
+                   "task_id": args.task_id}
+        if args.task_command == "issue":
+            payload.update(channel=args.channel, title=args.title, body=args.body)
+            if args.scope is not None:
+                try:
+                    payload["scope"] = json.loads(args.scope)
+                except json.JSONDecodeError as exc:
+                    raise WireError(f"--scope must be valid JSON: {exc}") from exc
+            for field in ("assigned_to", "reviewer"):
+                value = getattr(args, field)
+                if value is not None:
+                    payload[field] = value
+        elif args.task_command == "revoke" and args.reason is not None:
+            payload["reason"] = args.reason
+        _emit(client.request(payload), as_json=args.json)
+        return 0
     if args.command == "ping":
         response = client.request({"op": "ping"})
         _emit(response if args.json else f"ready as {response['seat']}", as_json=args.json)

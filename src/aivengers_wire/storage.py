@@ -17,8 +17,9 @@ from typing import Any, Iterator
 from .attention import AttentionPolicy, AttentionStoreMixin
 from .errors import AuthenticationError, WireError
 from .wake import WakeStoreMixin
+from .owner import OwnerStoreMixin, message_table_sql
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 #: Names Wire itself creates directly inside a state directory. A pre-existing
 #: directory is adopted (and locked down to 0700) only if it holds a
@@ -48,16 +49,15 @@ class PeerCredentials:
 class Seat:
     name: str
     can_forward: bool
+    role: str = "peer"
 
 
-class WireStore(WakeStoreMixin, AttentionStoreMixin):
+class WireStore(OwnerStoreMixin, WakeStoreMixin, AttentionStoreMixin):
     """SQLite storage and seat credential management.
 
-    W0 note: session/wake/task storage arrives via :class:`WakeStoreMixin`
-    (see ``wake.py``). The wake tables are additive (``CREATE TABLE IF NOT
-    EXISTS``) and ``SCHEMA_VERSION`` stays at 1 so a daemon rollback to
-    pre-wake code keeps working against the same database. Attention events
-    (``attention.py``) follow the same additive-table policy.
+    W0 task/session/claim history and attention events are retained by the
+    explicit schema-2 migration. Owner provenance changes the v1 message
+    constraint, so old relays cannot safely use owner-capable state.
     """
 
     def __init__(self, state_dir: Path, *, attention_policy: AttentionPolicy | None = None):
@@ -96,6 +96,9 @@ class WireStore(WakeStoreMixin, AttentionStoreMixin):
         )
 
     def initialize(self) -> None:
+        version = self._state_schema_version()
+        if version not in (None, SCHEMA_VERSION):
+            raise WireError(f"schema {version} requires explicit offline migration to schema {SCHEMA_VERSION}")
         self._check_state_dir_is_ours()
         self.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         os.chmod(self.state_dir, 0o700)
@@ -114,35 +117,9 @@ class WireStore(WakeStoreMixin, AttentionStoreMixin):
                     token_digest TEXT NOT NULL,
                     can_forward INTEGER NOT NULL DEFAULT 0 CHECK (can_forward IN (0, 1)),
                     enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
-                    created_at TEXT NOT NULL
-                );
-
-                CREATE TABLE IF NOT EXISTS messages (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    message_uuid TEXT NOT NULL UNIQUE,
-                    channel TEXT NOT NULL,
-                    logical_sender TEXT NOT NULL,
-                    transport_actor TEXT NOT NULL,
-                    transport TEXT NOT NULL CHECK (transport = 'local-unix'),
-                    provenance TEXT NOT NULL CHECK (provenance IN ('direct', 'forwarded')),
-                    authority TEXT NOT NULL CHECK (authority = 'peer'),
-                    owner INTEGER NOT NULL CHECK (owner = 0),
-                    body TEXT NOT NULL,
-                    reply_to INTEGER REFERENCES messages(id),
-                    client_id TEXT,
                     created_at TEXT NOT NULL,
-                    peer_pid INTEGER NOT NULL,
-                    peer_uid INTEGER NOT NULL,
-                    peer_gid INTEGER NOT NULL
+                    role TEXT NOT NULL DEFAULT 'peer' CHECK (role IN ('peer', 'owner'))
                 );
-
-                CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_actor_client_id
-                    ON messages(transport_actor, client_id)
-                    WHERE client_id IS NOT NULL;
-                CREATE INDEX IF NOT EXISTS idx_messages_channel_id
-                    ON messages(channel, id);
-                CREATE INDEX IF NOT EXISTS idx_messages_reply_to
-                    ON messages(reply_to);
 
                 CREATE TABLE IF NOT EXISTS cursors (
                     seat TEXT NOT NULL REFERENCES seats(name),
@@ -153,7 +130,13 @@ class WireStore(WakeStoreMixin, AttentionStoreMixin):
                 );
                 """
             )
-            # W0 wake foundation: additive tables, ignored by older code.
+            conn.execute(message_table_sql("messages"))
+            conn.executescript("""
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_actor_client_id ON messages(transport_actor, client_id) WHERE client_id IS NOT NULL;
+                CREATE INDEX IF NOT EXISTS idx_messages_channel_id ON messages(channel, id);
+                CREATE INDEX IF NOT EXISTS idx_messages_reply_to ON messages(reply_to);
+            """)
+            # W0 wake/task rows are retained by the explicit schema migration.
             self.initialize_wake_tables(conn)
             # WIRE-AUTONOMY-01: additive attention-event table, same policy.
             self.initialize_attention_tables(conn)
@@ -187,17 +170,21 @@ class WireStore(WakeStoreMixin, AttentionStoreMixin):
         finally:
             conn.close()
 
-    def add_seat(self, name: str, *, can_forward: bool = False) -> Path:
+    def add_seat(self, name: str, *, can_forward: bool = False, role: str = "peer") -> Path:
+        if role not in ("peer", "owner"):
+            raise WireError("seat role must be peer or owner")
         token_path = self.seat_dir / f"{name}.token"
         with self.connect() as conn:
             row = conn.execute(
-                "SELECT name, can_forward FROM seats WHERE name = ?", (name,)
+                "SELECT name, can_forward, role FROM seats WHERE name = ?", (name,)
             ).fetchone()
             if row is not None:
                 if not token_path.is_file():
                     raise WireError(
                         f"seat {name!r} exists but its token file is missing; rotate it explicitly"
                     )
+                if row["role"] != role:
+                    raise WireError("refusing an implicit seat role change; set the role explicitly")
                 if bool(row["can_forward"]) != can_forward:
                     raise WireError(
                         f"seat {name!r} already exists with can_forward="
@@ -227,10 +214,10 @@ class WireStore(WakeStoreMixin, AttentionStoreMixin):
             try:
                 conn.execute(
                     """
-                    INSERT INTO seats(name, token_digest, can_forward, enabled, created_at)
-                    VALUES (?, ?, ?, 1, ?)
+                    INSERT INTO seats(name, token_digest, can_forward, enabled, created_at, role)
+                    VALUES (?, ?, ?, 1, ?, ?)
                     """,
-                    (name, token_digest(token), int(can_forward), utc_now()),
+                    (name, token_digest(token), int(can_forward), utc_now(), role),
                 )
             except Exception:
                 token_path.unlink(missing_ok=True)
@@ -241,7 +228,7 @@ class WireStore(WakeStoreMixin, AttentionStoreMixin):
     def authenticate(self, name: str, token: str) -> Seat:
         with self.connect() as conn:
             row = conn.execute(
-                "SELECT token_digest, can_forward, enabled FROM seats WHERE name = ?", (name,)
+                "SELECT token_digest, can_forward, enabled, role FROM seats WHERE name = ?", (name,)
             ).fetchone()
         supplied = token_digest(token)
         if row is None:
@@ -251,7 +238,7 @@ class WireStore(WakeStoreMixin, AttentionStoreMixin):
             raise AuthenticationError("invalid seat credentials")
         if not row["enabled"]:
             raise AuthenticationError("seat is disabled")
-        return Seat(name=name, can_forward=bool(row["can_forward"]))
+        return Seat(name=name, can_forward=bool(row["can_forward"]), role=row["role"])
 
     def post_message(
         self,
@@ -263,74 +250,60 @@ class WireStore(WakeStoreMixin, AttentionStoreMixin):
         reply_to: int | None,
         forwarded_for: str | None,
         client_id: str | None,
+        allow_owner: bool = True,
     ) -> dict[str, Any]:
+        with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            return self._post_message_in_transaction(
+                conn, seat=seat, peer=peer, channel=channel, body=body,
+                reply_to=reply_to, forwarded_for=forwarded_for, client_id=client_id,
+                allow_owner=allow_owner,
+            )
+
+    def _post_message_in_transaction(
+        self, conn: sqlite3.Connection, *, seat: Seat, peer: PeerCredentials,
+        channel: str, body: str, reply_to: int | None,
+        forwarded_for: str | None, client_id: str | None, allow_owner: bool = True,
+    ) -> dict[str, Any]:
+        role = self._seat_role(conn, seat.name)
         if forwarded_for is not None and not seat.can_forward:
             raise WireError(f"seat {seat.name!r} is not permitted to forward messages")
         logical_sender = forwarded_for or seat.name
         provenance = "forwarded" if forwarded_for else "direct"
-        message_uuid = secrets.token_hex(16)
-        created_at = utc_now()
-        with self.connect() as conn:
-            if reply_to is not None:
-                parent = conn.execute(
-                    "SELECT id, channel FROM messages WHERE id = ?", (reply_to,)
-                ).fetchone()
-                if parent is None:
-                    raise WireError(f"reply target {reply_to} does not exist")
-                if parent["channel"] != channel:
-                    raise WireError("reply target belongs to a different channel")
-            try:
-                cursor = conn.execute(
-                    """
-                    INSERT INTO messages(
-                        message_uuid, channel, logical_sender, transport_actor,
-                        transport, provenance, authority, owner, body, reply_to,
-                        client_id, created_at, peer_pid, peer_uid, peer_gid
-                    ) VALUES (?, ?, ?, ?, 'local-unix', ?, 'peer', 0, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        message_uuid,
-                        channel,
-                        logical_sender,
-                        seat.name,
-                        provenance,
-                        body,
-                        reply_to,
-                        client_id,
-                        created_at,
-                        peer.pid,
-                        peer.uid,
-                        peer.gid,
-                    ),
-                )
-            except sqlite3.IntegrityError as exc:
-                if client_id is not None and "client_id" in str(exc):
-                    existing = conn.execute(
-                        """
-                        SELECT * FROM messages
-                        WHERE transport_actor = ? AND client_id = ?
-                        """,
-                        (seat.name, client_id),
-                    ).fetchone()
-                    if existing is not None:
-                        matches = (
-                            existing["channel"] == channel
-                            and existing["logical_sender"] == logical_sender
-                            and existing["provenance"] == provenance
-                            and existing["body"] == body
-                            and existing["reply_to"] == reply_to
-                        )
-                        if not matches:
-                            raise WireError(
-                                "client_id is already bound to a different message"
-                            ) from exc
-                        return self._message_dict(existing, duplicate=True)
-                raise
-            row = conn.execute("SELECT * FROM messages WHERE id = ?", (cursor.lastrowid,)).fetchone()
-            assert row is not None
-            # Same transaction as the insert: a committed message can never
-            # lose its attention event, and a rolled-back post leaves none.
-            self._derive_attention(conn, row)
+        if client_id is not None:
+            existing = conn.execute(
+                "SELECT * FROM messages WHERE transport_actor=? AND client_id=?",
+                (seat.name, client_id),
+            ).fetchone()
+            if existing is not None:
+                if not (existing["channel"] == channel and existing["logical_sender"] == logical_sender
+                        and existing["provenance"] == provenance and existing["body"] == body
+                        and existing["reply_to"] == reply_to):
+                    raise WireError("client_id is already bound to a different message")
+                if existing["owner"] and not allow_owner:
+                    raise WireError("owner messages require message_authority_version=2")
+                return self._message_dict(existing, duplicate=True)
+        owner = role == "owner" and provenance == "direct"
+        if owner and not allow_owner:
+            raise WireError("owner messages require message_authority_version=2")
+        if reply_to is not None:
+            parent = conn.execute("SELECT channel FROM messages WHERE id=?", (reply_to,)).fetchone()
+            if parent is None:
+                raise WireError(f"reply target {reply_to} does not exist")
+            if parent["channel"] != channel:
+                raise WireError("reply target belongs to a different channel")
+        cursor = conn.execute(
+            """INSERT INTO messages(
+                message_uuid, channel, logical_sender, transport_actor, transport,
+                provenance, authority, owner, body, reply_to, client_id, created_at,
+                peer_pid, peer_uid, peer_gid
+            ) VALUES (?, ?, ?, ?, 'local-unix', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (secrets.token_hex(16), channel, logical_sender, seat.name, provenance,
+             "owner" if owner else "peer", int(owner), body, reply_to, client_id,
+             utc_now(), peer.pid, peer.uid, peer.gid),
+        )
+        row = conn.execute("SELECT * FROM messages WHERE id=?", (cursor.lastrowid,)).fetchone()
+        self._derive_attention(conn, row)
         return self._message_dict(row, duplicate=False)
 
     def read_messages(
@@ -471,6 +444,6 @@ def format_message(message: dict[str, Any]) -> str:
         forwarded = f" via {message['transport_actor']}"
     reply = "" if message["reply_to"] is None else f" ↪{message['reply_to']}"
     return (
-        f"[{message['id']}] #{message['channel']} {message['sender']}{forwarded}{reply}\n"
+        f"[{message['id']}] #{message['channel']} {message['sender']}{forwarded}{reply}{' · OWNER' if message.get('owner') else ''}\n"
         f"    {message['body']}"
     )

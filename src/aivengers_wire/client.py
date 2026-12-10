@@ -30,7 +30,8 @@ MAX_CHANNEL_PAGES = 1_000
 
 
 class WireClient:
-    def __init__(self, store: WireStore, *, seat: str, token_path: Path | None = None):
+    def __init__(self, store: WireStore, *, seat: str, token_path: Path | None = None, owner_messages: bool = False):
+        self.owner_messages = owner_messages
         self.store = store
         self.seat = seat
         self.token_path = token_path or (store.seat_dir / f"{seat}.token")
@@ -46,6 +47,7 @@ class WireClient:
                 auth = self._read(stream)
                 if not auth.get("ok"):
                     raise WireError(auth.get("message", "authentication failed"))
+                self._negotiate_authority(stream, auth)
                 self._write(stream, payload)
                 response = self._read(stream)
                 if not response.get("ok"):
@@ -58,6 +60,15 @@ class WireClient:
             raise self._transport_error(exc) from exc
         finally:
             sock.close()
+
+    def _negotiate_authority(self, stream: Any, auth: dict[str, Any]) -> None:
+        if self.owner_messages and auth.get("message_authority_version") == 2:
+            # A separate tiny control frame preserves the full existing
+            # request budget for the real operation, even at exactly 64 KiB.
+            self._write(stream, {"op": "ping", "message_authority_version": 2})
+            reply = self._read(stream)
+            if reply.get("ok") is not True or reply.get("status") != "ready" or reply.get("seat") != self.seat:
+                raise WireError("owner-message protocol negotiation failed")
 
     def _transport_error(self, exc: OSError) -> WireError:
         path = self.store.socket_path
@@ -256,6 +267,7 @@ class WireClient:
                 auth = self._read(stream)
                 if not auth.get("ok"):
                     raise WireError(auth.get("message", "authentication failed"))
+                self._negotiate_authority(stream, auth)
                 self._write(stream, payload)
                 while True:
                     frame = self._read(stream)
@@ -270,6 +282,8 @@ class WireClient:
                         # other clients); this iterator stops consuming it
                         # and returns instead of waiting on a silent socket.
                         return
+                    if frame["event"] == "overflow" and frame.get("reason") == "owner_protocol_required":
+                        raise WireError("owner messages require an updated owner-aware reader")
                     if frame["event"] == "overflow":
                         # The server drops this listener after announcing the
                         # overflow, so the next read is EOF by design. Treat
