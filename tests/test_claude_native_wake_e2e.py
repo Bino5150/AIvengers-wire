@@ -30,7 +30,7 @@ def events(path):
         return []
 
 
-@unittest.skipUnless(os.environ.get("AIVENGERS_WIRE_CLAUDE_WAKE_E2E") == "1" and shutil.which("claude"), "opt in to isolated native Claude Wake acceptance")
+@unittest.skipUnless(sys.platform == "linux" and os.environ.get("AIVENGERS_WIRE_CLAUDE_WAKE_E2E") == "1" and shutil.which("claude"), "opt in to isolated Linux native Claude Wake acceptance")
 class NativeClaudeWakeAcceptance(AdapterTestCase):
     seats = ("emperor", "tech", "fixture-sender")
 

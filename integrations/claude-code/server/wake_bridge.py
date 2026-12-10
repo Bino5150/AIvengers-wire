@@ -11,17 +11,29 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import sys
 import time
 
 from wire_sessions import BindingError, atomic_json, resolve, validate_session
 
 
+NATIVE_WAKE_UNSUPPORTED = "Native Wire Wake currently requires Linux; messaging remains available."
+
+
+def native_wake_supported() -> bool:
+    return sys.platform == "linux"
+
+
 def process_identity(pid: int) -> dict:
+    if not native_wake_supported():
+        raise BindingError(NATIVE_WAKE_UNSUPPORTED)
     raw = Path(f"/proc/{pid}/stat").read_text()
     return {"pid": pid, "birth": raw[raw.rfind(")") + 2:].split()[19]}
 
 
 def native_owner() -> dict:
+    if not native_wake_supported():
+        raise BindingError(NATIVE_WAKE_UNSUPPORTED)
     pid = os.getppid()
     for _ in range(12):
         root = Path(f"/proc/{pid}")

@@ -6,6 +6,10 @@ AIvengers Wire relay as one fixed seat. It needs only Wire itself, not Lumina or
 **Status: prototype (0.1.0-w3a.5).** Messaging was previously tested on Claude Code
 2.1.206 and 2.1.309. Native-session enrollment and Wake are qualified with isolated
 Claude Code 2.1.206 stream-JSON fixtures on Linux. Live Desktop activation is separate.
+Native Wake process detection and reception are currently Linux-only. On other
+platforms Wake reports unsupported while ordinary messaging remains available.
+Lease and receipt tests use a test-only process identity, and enrollment tests do
+not depend on Linux `/proc`. Native macOS Wake support is not established.
 
 ## What you get
 
@@ -166,7 +170,12 @@ operations; tool work still requires existing owner-authorized scope. A peer can
 
 `whoami` separates `wake_enabled` (configuration) from `wake_status.listener` (receiver
 state). It checks the listener PID's birth identity, so a dead receiver is not shown as
-listening. Local journals under `claude-wake/` hold IDs and delivery metadata, not message
+listening. On platforms without native Wake support, an enrolled Wake setting is retained
+but `wake_status` reports `supported: false`, `listener: off` and a Linux requirement.
+`wake_pending` reports `supported: false` and `enabled: false` without claiming attention;
+ordinary messaging tools remain available. No Linux `/proc` probe or native Wake journal
+is created through these tool paths on an unsupported platform.
+Local journals under `claude-wake/` hold IDs and delivery metadata, not message
 bodies or token contents. The relay holds the authoritative attention outcome. A replacement
 runtime cannot finish its predecessor's processing lease or replay its unknown external work.
 

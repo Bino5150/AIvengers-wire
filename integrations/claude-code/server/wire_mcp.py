@@ -24,7 +24,7 @@ from typing import Any, Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from wire_sessions import BindingError, resolve as resolve_binding
-from wake_bridge import Bridge, native_owner
+from wake_bridge import Bridge, NATIVE_WAKE_UNSUPPORTED, native_owner, native_wake_supported
 
 SERVER_NAME = "aivengers-wire"
 SERVER_VERSION = "0.1.0-w3a.5"
@@ -282,6 +282,8 @@ class WireAdapter:
 
     def wake_bridge(self):
         self.client()  # revalidate pinned identity before reading local metadata
+        if not native_wake_supported():
+            return None
         if self.binding and self.binding.source == "native_session" and self.binding.wake:
             try:
                 return Bridge(self.store.state_dir, self.claude_session_id, native_owner())
@@ -574,6 +576,7 @@ class Tools:
         return {
             "untrusted_content_notice": UNTRUSTED_NOTICE,
             "enabled": bridge is not None,
+            "supported": native_wake_supported(),
             "attention_id": event["attention_id"] if event else None,
             "message": _envelope(event["message"], preview_bytes=BODY_PREVIEW_BYTES) if event else None,
             "state": event["state"] if event else None,
@@ -599,6 +602,10 @@ class Tools:
                 raise
             relay = {"status": "unreachable", "error": exc.message}
         relay["socket"] = str(adapter.store.socket_path)
+        bridge = adapter.wake_bridge() if adapter.binding and adapter.binding.wake else None
+        wake_status = bridge.status() if bridge else None
+        if adapter.binding and adapter.binding.wake and not native_wake_supported():
+            wake_status = {"supported": False, "listener": "off", "reason": NATIVE_WAKE_UNSUPPORTED}
         return {
             "seat": adapter.seat,
             "relay": relay,
@@ -611,7 +618,7 @@ class Tools:
             "wire_session_registered": False,
             "binding_source": adapter.binding.source if adapter.binding else None,
             "wake_enabled": bool(adapter.binding and adapter.binding.wake),
-            "wake_status": adapter.wake_bridge().status() if adapter.binding and adapter.binding.wake else None,
+            "wake_status": wake_status,
             "adapter": {"name": SERVER_NAME, "version": SERVER_VERSION},
         }
 

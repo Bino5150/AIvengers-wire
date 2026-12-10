@@ -8,11 +8,12 @@ import time
 import unittest
 from unittest.mock import Mock, patch
 
-from test_claude_code_adapter import AdapterTestCase, PLUGIN, ToolFailed
+from test_claude_code_adapter import AdapterTestCase, PLUGIN, ToolFailed, load_server_module
 
 sys.path.insert(0, str(PLUGIN / "server"))
 from wire_sessions import BindingError, enroll, read_registry, resolve
 from wake_bridge import Bridge, process_identity
+import wake_bridge
 from aivengers_wire.client import WireClient
 
 
@@ -77,11 +78,28 @@ class NativeEnrollmentTests(AdapterTestCase):
         self.assertEqual(self.count("seats"), 2)
 
 
-class NativeWakeTests(AdapterTestCase):
+class WakeLifecycleTests(AdapterTestCase):
+    """Portable lease/receipt behavior with a deterministic host identity.
+
+    Real Linux process identity is checked separately below. These tests still
+    use real isolated relays on every platform; only host process discovery is
+    substituted, so macOS keeps the delivery and reconciliation coverage.
+    """
+
     def setUp(self):
         super().setUp()
         enroll(self.state_dir, "native-a", "alice", wake=True)
-        self.bridge = Bridge(self.state_dir, "native-a", process_identity(os.getpid()))
+        self.owner = {"pid": os.getpid(), "birth": "fixture-incarnation"}
+
+        def identity(pid):
+            if pid != self.owner["pid"]:
+                raise ProcessLookupError(pid)
+            return dict(self.owner)
+
+        patcher = patch("wake_bridge.process_identity", side_effect=identity)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.bridge = Bridge(self.state_dir, "native-a", self.owner)
         self.target = WireClient(self.store, seat="alice")
         self.peer = WireClient(self.store, seat="bob")
 
@@ -186,3 +204,64 @@ class NativeWakeTests(AdapterTestCase):
             data["listener"] = "listening"
             data["listener_owner"] = {"pid": os.getpid(), "birth": "wrong-incarnation"}
         self.assertEqual(self.bridge.status()["listener"], "off")
+
+
+class PlatformBoundaryTests(unittest.TestCase):
+    def test_non_linux_process_probe_refuses_without_reading_proc(self):
+        with patch.object(sys, "platform", "darwin"), patch.object(
+            Path, "read_text", side_effect=AssertionError("unsupported /proc read")
+        ) as read:
+            with self.assertRaisesRegex(BindingError, "Linux"):
+                process_identity(os.getpid())
+            with self.assertRaisesRegex(BindingError, "Linux"):
+                wake_bridge.native_owner()
+        read.assert_not_called()
+
+    def test_capability_names_linux_only(self):
+        for platform in ("linux", "darwin", "freebsd"):
+            with self.subTest(platform=platform), patch.object(sys, "platform", platform):
+                self.assertEqual(wake_bridge.native_wake_supported(), platform == "linux")
+
+
+@unittest.skipUnless(sys.platform == "linux", "real /proc birth identity is Linux-only")
+class LinuxProcessIdentityTests(unittest.TestCase):
+    def test_current_process_is_live_but_another_birth_is_not(self):
+        owner = process_identity(os.getpid())
+        self.assertEqual(owner["pid"], os.getpid())
+        self.assertTrue(owner["birth"].isdigit())
+        self.assertTrue(wake_bridge.owner_alive(owner))
+        self.assertFalse(wake_bridge.owner_alive({**owner, "birth": "another-incarnation"}))
+
+
+class UnsupportedWakeTests(AdapterTestCase):
+    def test_unsupported_wake_is_visible_and_messaging_still_works(self):
+        enroll(self.state_dir, "native-a", "alice", wake=True)
+        module = load_server_module()
+        env = {"AIVENGERS_WIRE_SEAT": "alice", "CLAUDE_CODE_SESSION_ID": "native-a",
+               "AIVENGERS_WIRE_STATE_DIR": str(self.state_dir)}
+        with patch.dict(os.environ, env), patch.object(module, "native_wake_supported", return_value=False), patch.object(
+            module, "native_owner", side_effect=AssertionError("unsupported native owner probe")
+        ) as probe:
+            tools = module.Tools(module.WireAdapter())
+            status = tools.call("whoami", {})
+            self.assertTrue(status["wake_enabled"])
+            self.assertFalse(status["wake_status"]["supported"])
+            self.assertEqual(status["wake_status"]["listener"], "off")
+            self.assertIn("Linux", status["wake_status"]["reason"])
+            peer = WireClient(self.store, seat="bob")
+            trigger = peer.request({"op": "post", "channel": "dm.alice", "body": "pending"})["message"]
+            pending = tools.call("wake_pending", {})
+            self.assertFalse(pending["enabled"])
+            self.assertFalse(pending["supported"])
+            self.assertIsNone(pending["attention_id"])
+            posted = tools.call("post", {"channel": "general", "body": "ordinary post"})
+            self.assertEqual(posted["sender"], "alice")
+            canonical = peer.request({"op": "read", "channel": "general", "after": posted["id"] - 1, "limit": 1})["messages"][0]
+            self.assertEqual(canonical["transport_actor"], "alice")
+            self.assertFalse(canonical["owner"])
+            self.assertEqual(canonical["authority"], "peer")
+            reply = tools.call("reply", {"channel": "dm.alice", "body": "ordinary reply", "reply_to": trigger["id"]})
+            self.assertEqual(reply["reply_to"], trigger["id"])
+            self.assertEqual(WireClient(self.store, seat="alice").attention_list()["attention"][0]["state"], "pending")
+            self.assertFalse((self.state_dir / "claude-wake").exists())
+            probe.assert_not_called()
