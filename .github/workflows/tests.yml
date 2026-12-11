@@ -9,6 +9,40 @@ permissions:
   contents: read
 
 jobs:
+  qt-console:
+    name: Standalone Qt console / Linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Install independent Wire GUI
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes python3-tk
+          python -m pip install '.[gui]'
+      - name: Require offscreen Qt and isolated state
+        shell: bash
+        run: |
+          scratch=$(mktemp -d /tmp/wqt.XXXXXX)
+          export TMPDIR="$scratch"
+          export AIVENGERS_WIRE_STATE_DIR="$scratch/state"
+          export PYTHONPATH="$GITHUB_WORKSPACE/src:$GITHUB_WORKSPACE/tests"
+          export QT_QPA_PLATFORM=offscreen WIRE_REQUIRE_QT=1
+          python - <<'PY'
+          import PySide6
+          import unittest
+          assert PySide6.__version__ == '6.11.1', PySide6.__version__
+          suite = unittest.TestLoader().loadTestsFromNames(['test_console_service', 'test_qt_console'])
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          if result.testsRun < 12 or result.skipped or not result.wasSuccessful():
+              raise SystemExit('Required standalone Qt console coverage failed or skipped')
+          PY
   test:
     name: Python 3.12 / ${{ matrix.os }}
     strategy:

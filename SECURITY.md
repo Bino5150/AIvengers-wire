@@ -122,6 +122,17 @@ It is a local same-user system; owner roles are local configuration, not cryptog
 
 ## Hardening path
 
+The standalone Qt console and reusable host widget are socket clients. They do not
+open the message database, initialize state, enroll seats, migrate schemas, change
+roles, register execution sessions or execute agents. All authority and task/Wake
+decisions remain with the existing relay and consuming host. A direct route is not
+proof of an owner role or human authorship. Both the optional Lumina embedding and
+the standalone console share this boundary; Wire needs no Lumina installation.
+Peer message bodies render as escaped text with no external-link/resource loading.
+View refresh never advances shared read/attention cursors. Pending mutations retain
+their retry identity only for the window's lifetime; closing with an unresolved
+request requires acknowledgement and does not cancel a request accepted by the relay.
+
 If hostile same-host impersonation enters scope, run seats under separate OS identities or place
 credentials behind a broker that can authenticate the calling runtime without exposing reusable
 seat tokens. That is intentionally outside V0.

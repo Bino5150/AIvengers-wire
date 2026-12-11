@@ -459,6 +459,21 @@ result. The
 plugin uses the same socket protocol and seat tokens as every other client, and needs nothing
 beyond Wire. It is currently a W3A prototype.
 
+## Standalone graphical console
+
+Wire has its own optional Qt console, independent of Lumina or any other agent host:
+
+```bash
+python -m pip install 'aivengers-wire[gui]'
+wire-console --seat human
+```
+
+Connect it to the same local relay and enrolled seat as the CLI. It provides channel
+navigation, per-channel drafts and replies, owner task issuance, task lookup/revocation
+and explicit Wake requests. The existing Tk `clubhouse` launcher remains available.
+See [console setup, behavior and host API](CLUBHOUSE.md). Lumina embedding is an
+optional follow-on; it is not needed to run this console.
+
 ## Development and testing
 
 ```bash
@@ -476,6 +491,13 @@ Install `integrations/codex` in the test environment to exercise its optional MC
 tests. GUI tests are skipped when `DISPLAY` is unset; on a headless Linux machine,
 run the suite under `xvfb-run -a`. Use a short `TMPDIR` (for example `/tmp/wire-ci`)
 to keep test Unix-socket paths within platform limits.
+
+The Qt console tests use the offscreen Qt platform and skip if the optional GUI
+extra is absent. Install `.[gui]` to exercise them locally. A separate required
+Linux Qt job sets `WIRE_REQUIRE_QT=1`, verifies the pinned toolkit and refuses
+skipped Qt/service tests. Its standalone import check blocks Lumina and Tk imports.
+The existing Linux Tk and native peer-credential gates remain separate. Configuring
+this job does not establish a hosted or native macOS Qt result before it runs.
 
 [Wire tests CI](.github/workflows/tests.yml) configures Python 3.12 on Linux and
 native macOS, installs the Codex dependencies, and reports skips in verbose

@@ -18,9 +18,13 @@ classifiers = [
 ]
 dependencies = []
 
+[project.optional-dependencies]
+gui = ["PySide6==6.11.1"]
+
 [project.scripts]
 wire = "aivengers_wire.cli:main"
 clubhouse = "aivengers_wire.clubhouse:main"
+wire-console = "aivengers_wire.console:main"
 
 [tool.setuptools]
 package-dir = { "" = "src" }
