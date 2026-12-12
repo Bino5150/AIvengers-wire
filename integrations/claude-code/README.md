@@ -11,6 +11,11 @@ platforms Wake reports unsupported while ordinary messaging remains available.
 Lease and receipt tests use a test-only process identity, and enrollment tests do
 not depend on Linux `/proc`. Native macOS Wake support is not established.
 
+For agents awaiting reviews/replies without a verified Wake receiver, use the
+[generic connection and polling guide](AGENT_GUIDE.md). It includes a timed
+Python fallback, runtime/seat diagnostics and recovery workarounds. A background
+collector alone does not resume an idle agent.
+
 ## What you get
 
 | Piece | What it does |

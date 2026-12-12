@@ -2,14 +2,55 @@
 from __future__ import annotations
 
 import uuid
+import hashlib
 from dataclasses import dataclass
 from typing import Any
 
 from .client import WireClient
 from .errors import WireError, WireResponseTooLargeError
-from .storage import WireStore
+from .storage import WireStore, load_token
+from .protocol import validate_name
 
 DEFAULT_CHANNELS = ("general",)
+HUMAN_SETUP_API_VERSION = 1
+
+
+def configure_human_seat(store: WireStore, seat: str) -> str:
+    """Choose owner credentials for an explicit local human-console action.
+
+    Reuse an existing owner credential. A name already used by a peer gets
+    a separate human account; agent credentials and roles are never promoted.
+    Return the actual account name for the view and its saved configuration.
+    """
+    validate_name(seat, field="human seat")
+    if store._state_schema_version() != 2:
+        raise WireError("Human console setup requires existing schema-2 Wire state; "
+                        "initialize a new board or migrate the existing board explicitly first")
+    if not store.seat_dir.is_dir():
+        raise WireError("Wire seat directory is missing; restore the existing board first")
+    candidate = seat
+    conflicts = 0
+    while True:
+        with store.connect() as db:
+            existing = db.execute("SELECT role,enabled FROM seats WHERE name=?", (candidate,)).fetchone()
+        if existing is None:
+            store.add_seat(candidate, role="owner")
+            return candidate
+        if not existing["enabled"]:
+            raise WireError("Human console account is disabled; enable it explicitly first")
+        if existing["role"] == "owner":
+            # Never adopt a wrong/missing credential or silently replace it.
+            store.authenticate(candidate, load_token(store.seat_dir / f"{candidate}.token"))
+            return candidate
+        if conflicts == 0 and len(seat) <= 58:
+            # Remain within the protocol's seat-name format without restricting
+            # the operator's choice merely because an agent already uses it.
+            candidate = "human." + seat
+        else:
+            # Deterministic counterparts preserve reconnect identity even if
+            # a peer already occupies the preferred human.NAME account.
+            candidate = "human." + hashlib.sha256(f"human:{conflicts}:{seat}".encode()).hexdigest()[:40]
+        conflicts += 1
 
 
 @dataclass(frozen=True)
@@ -32,12 +73,18 @@ def build_identity_routes(
     (see README). Generic example:
     build_identity_routes("human", forward_seat="gateway", forward_for="remote").
     """
+    validate_name(seat, field="seat")
     routes = {seat: IdentityRoute(key=seat, label=seat, seat=seat)}
     if (forward_seat is None) != (forward_for is None):
         raise WireError("--forward-seat and --forward-for must be provided together")
     if forward_seat is not None and forward_for is not None:
-        routes[forward_for] = IdentityRoute(
-            key=forward_for,
+        validate_name(forward_seat, field="forward seat")
+        validate_name(forward_for, field="forwarded identity")
+        # A human may choose the same name as a carried identity. Keep both
+        # routes: the forwarded route must not replace their direct owner route.
+        forward_key = forward_for if forward_for != seat else f"{forward_for}:forwarded"
+        routes[forward_key] = IdentityRoute(
+            key=forward_key,
             label=f"{forward_for} · via {forward_seat}",
             seat=forward_seat,
             forwarded_for=forward_for,

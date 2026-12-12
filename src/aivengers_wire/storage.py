@@ -175,6 +175,9 @@ class WireStore(OwnerStoreMixin, WakeStoreMixin, AttentionStoreMixin):
             raise WireError("seat role must be peer or owner")
         token_path = self.seat_dir / f"{name}.token"
         with self.connect() as conn:
+            # Serialize the credential-file/seat-row pair, including two human
+            # consoles configuring the same new account at the same time.
+            conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
                 "SELECT name, can_forward, role FROM seats WHERE name = ?", (name,)
             ).fetchone()

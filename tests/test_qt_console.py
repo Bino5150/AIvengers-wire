@@ -313,6 +313,36 @@ assert not Path('never-created').exists()
 
 @unittest.skipIf(WireConsoleWidget is None, "optional Qt console extra not installed")
 class QtRelayConsoleTests(RelayFixture):
+    def test_standalone_launcher_configures_the_chosen_human_name(self):
+        script = '''
+import sys
+from PySide6.QtCore import QTimer
+from PySide6 import QtWidgets
+class BriefApplication(QtWidgets.QApplication):
+    def exec(self):
+        window = next(w for w in self.topLevelWidgets() if hasattr(w, 'service'))
+        expected = sys.argv[3]
+        assert window.service.seat == expected, (window.service.seat, expected)
+        message = window.service.post(route_key=expected, channel='launcher',
+                                      body='owner input', reply_to=None)
+        assert message['owner'] is True and message['sender'] == expected
+        print('launcher posted as ' + message['sender'], flush=True)
+        QTimer.singleShot(100, self.quit)
+        return super().exec()
+QtWidgets.QApplication = BriefApplication
+from aivengers_wire.console import main
+raise SystemExit(main(['--state-dir', sys.argv[1], '--seat', sys.argv[2]]))
+'''
+        for name, existing_peer in (("fresh-human", False), ("chosen-human", True)):
+            with self.subTest(name=name):
+                if existing_peer:
+                    self.store.add_seat(name)
+                owner = "human." + name if existing_peer else name
+                result = subprocess.run([sys.executable, "-c", script, str(self.store.state_dir), name, owner],
+                                        capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("launcher posted as " + owner, result.stdout)
+
     def test_actual_owner_gui_lost_response_retry_reply_task_and_wake(self):
         from aivengers_wire.console_service import ClubhouseService
         application = QApplication.instance() or QApplication([])

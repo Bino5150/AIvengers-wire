@@ -9,6 +9,11 @@ Before upgrading a relay to bounded responses, follow the
 [mandatory client-first rollout](../../README.md#required-rollout-order).
 Verify this adapter's installed interpreter and MCP command, not just this source tree.
 
+For agents awaiting reviews/replies without a verified Wake receiver, use the
+[generic connection and polling guide](src/wire_codex/skills/wire/AGENT_GUIDE.md). It includes a timed
+Python fallback, runtime/seat diagnostics and recovery workarounds. A background
+collector alone does not resume an idle agent.
+
 ## Install in a dedicated environment
 
 From a Wire source checkout, using paths appropriate to your machine:

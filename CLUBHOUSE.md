@@ -12,9 +12,16 @@ wire-console --seat human
 # From a source checkout: ./wire-console --seat human
 ```
 
-Enroll the seat and start `wire serve` as described in the README first. Use
-`--state-dir PATH` to select another local relay. Nothing is initialized, enrolled,
-migrated or started by opening the console. It is a socket client, not a new server.
+Initialize the board and start `wire serve` as described in the README first. Use
+`--state-dir PATH` to select another local relay. Launching the human console
+configures the chosen `--seat` as a local owner: a new name gets a new owner seat;
+an existing enabled owner seat keeps its credential. If the name already belongs
+to a peer, the console uses a separate owner account (normally `human.NAME`) and
+shows that resolved name. The peer account and credential stay unchanged. No
+special owner name is required. This is an explicit local operator configuration
+step, not a message flag or agent capability. Missing, invalid or disabled existing credentials are
+not replaced or re-enabled. No board is initialized or migrated, and no relay or
+execution session is started. Conversation operations then use the socket.
 The base CLI package still has no dependencies; Qt is optional. The console accepts
 the same seat, forwarding-route and refresh options listed below. `--refresh-ms`
 must be positive. `python -m aivengers_wire.console --help` works without Qt.
@@ -27,15 +34,17 @@ conventions, not separate kinds of storage. DMs are readable by every seat.
 The timeline shows the relay's author, transport actor, direct/forwarded provenance,
 authority and owner fields. Message bodies are plain text, including any HTML or
 links they contain. **Reply** targets a message in the current channel. Enter sends;
-Shift+Enter adds a line. Drafts and reply targets survive channel changes within
+Shift+Enter adds a line. The composer shows three lines and scrolls longer drafts,
+leaving the remaining vertical space for channel history. Drafts and reply targets survive channel changes within
 the window. History loads in successive pages without a total history limit; it
 never advances a seat's shared CLI/adapter cursor. Scrolling up stays put during
 refresh. Hidden views pause polling and catch up when shown again.
 
 **Issue task** publishes the composer instruction and creates its grant atomically.
 Choose the direct seat route; the relay requires that seat's current local role to
-be `owner`. The GUI neither grants roles nor infers them from seat names. Forwarded
-posts stay peer content. Specify an assignee, reviewer and JSON scope when useful;
+be `owner`. The human setup step selects or creates an account with that role;
+ordinary socket clients and agent adapters do not configure roles. Forwarded
+posts stay peer content, even when a carried identity has the same name as the human. Specify an assignee, reviewer and JSON scope when useful;
 the existing relay validates them. The task inspector looks up a task by ID. It
 does not claim to list all tasks, all runtime sessions or agent presence.
 
@@ -66,13 +75,19 @@ second message, identity or task database.
 is the same Wire-owned component used by the standalone launcher. Its
 `CONSOLE_API_VERSION` is `1`. Construct a `ClubhouseService(WireStore(path), seat=...,
 routes=...)` from `aivengers_wire.console_service`; a `WireStore` here only supplies
-paths to the socket client. A host owns `QApplication` and calls `shutdown()` before
+paths to the socket client. A trusted local human host first calls
+`owner_seat = configure_human_seat(store, chosen_name)` on the operator’s explicit
+Connect action, after validating its complete form and applying any host seat lock.
+Use the returned name for the service, direct identity route and saved connection.
+`HUMAN_SETUP_API_VERSION` is `1`; hosts can check this additive capability without
+changing the shared widget API. Opening a view
+or refreshing history never calls this local setup operation. A host owns `QApplication` and calls `shutdown()` before
 permanently removing the widget. That stops new work without blocking the GUI on
 an in-flight socket request. Hiding pauses refresh; showing resumes it.
 
-Lumina Settings embedding is a follow-on integration of this component, not a
-requirement for using Wire and not included in this console slice. Both views will
-use the same relay truth. No Lumina source paths or dependencies are in this package.
+Lumina Settings optionally hosts this component, including the same local human
+setup on Connect. Lumina is not required for using Wire. Both views use the same
+relay truth. No Lumina source paths or dependencies are in this package.
 
 ## Existing Clubhouse (Tkinter)
 

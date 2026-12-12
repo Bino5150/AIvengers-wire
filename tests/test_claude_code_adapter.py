@@ -1178,6 +1178,12 @@ class PackagingTests(unittest.TestCase):
         marketplace = json.loads((PROJECT_ROOT / ".claude-plugin" / "marketplace.json").read_text())
         self.assertEqual(marketplace["plugins"][0]["source"], "./integrations/claude-code")
 
+    def test_bundled_agent_guides_match_the_generic_source(self) -> None:
+        canonical = (PROJECT_ROOT / "AGENT_GUIDE.md").read_bytes()
+        for relative in ("integrations/claude-code/AGENT_GUIDE.md",
+                         "integrations/codex/src/wire_codex/skills/wire/AGENT_GUIDE.md"):
+            self.assertEqual((PROJECT_ROOT / relative).read_bytes(), canonical)
+
     def test_no_machine_residue_or_credentials(self) -> None:
         token_like = re.compile(r"[A-Za-z0-9_-]{43}")  # secrets.token_urlsafe(32)
         paths = [p for p in PLUGIN.rglob("*") if p.is_file() and "__pycache__" not in p.parts]

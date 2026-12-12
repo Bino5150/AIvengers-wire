@@ -122,9 +122,14 @@ It is a local same-user system; owner roles are local configuration, not cryptog
 
 ## Hardening path
 
-The standalone Qt console and reusable host widget are socket clients. They do not
-open the message database, initialize state, enroll seats, migrate schemas, change
-roles, register execution sessions or execute agents. All authority and task/Wake
+The shared Qt view and its conversation service use socket requests. The standalone
+human launcher and a trusted host’s explicit Connect action additionally configure
+an owner account locally for the selected human name, creating a new seat or
+reusing an existing enabled owner seat and its verified credential. A name already
+belonging to a peer gets a separate human account; no peer account is promoted.
+This operation is not available through the socket protocol or an agent adapter. It does not initialize state, migrate
+schemas, enable a disabled seat, replace credentials, change a peer account,
+register execution sessions or execute agents. All authority and task/Wake
 decisions remain with the existing relay and consuming host. A direct route is not
 proof of an owner role or human authorship. Both the optional Lumina embedding and
 the standalone console share this boundary; Wire needs no Lumina installation.

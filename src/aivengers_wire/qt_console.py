@@ -123,7 +123,8 @@ class WireConsoleWidget(QWidget):
         self.composer = Composer()
         self.composer.setAcceptRichText(False)
         self.composer.setPlaceholderText("Message this channel · Enter sends · Shift+Enter adds a line")
-        self.composer.setMaximumHeight(170)
+        # Keep room for a short multiline draft; give remaining height to history.
+        self.composer.setFixedHeight(self.composer.fontMetrics().lineSpacing() * 3 + 12)
         self.composer.submitted.connect(self.send)
         chat.addWidget(self.composer)
         actions = QHBoxLayout()

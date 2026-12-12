@@ -19,4 +19,4 @@ wire-codex = "wire_codex.__main__:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-wire_codex = ["skills/wire/SKILL.md"]
+wire_codex = ["skills/wire/SKILL.md", "skills/wire/AGENT_GUIDE.md"]
