@@ -30,6 +30,7 @@ class Binding:
     token_file: Path | None
     source: str
     wake: bool = False
+    wake_after_message_id: int = 0
 
 
 def state_dir() -> Path:
@@ -43,6 +44,12 @@ def validate_session(session: str | None) -> str:
     return session
 
 
+def validate_wake_cutoff(value: int) -> int:
+    if type(value) is not int or not 0 <= value <= 2 ** 63 - 1:
+        raise BindingError("Wake cutoff must be a non-negative 64-bit message id")
+    return value
+
+
 def read_registry(root: Path) -> dict:
     path = root / "claude-sessions.json"
     if not path.exists():
@@ -54,11 +61,12 @@ def read_registry(root: Path) -> dict:
         seats = set()
         for session, entry in data["bindings"].items():
             validate_session(session)
-            if not isinstance(entry, dict) or set(entry) - {"seat", "wake", "token_file"} or not SEAT.fullmatch(entry.get("seat", "")) or type(entry.get("wake")) is not bool:
+            if not isinstance(entry, dict) or set(entry) - {"seat", "wake", "token_file", "wake_after_message_id"} or not SEAT.fullmatch(entry.get("seat", "")) or type(entry.get("wake")) is not bool:
                 raise ValueError()
             if entry["seat"] in seats:
                 raise ValueError()
             seats.add(entry["seat"])
+            validate_wake_cutoff(entry.get("wake_after_message_id", 0))
             if "token_file" in entry and (not isinstance(entry["token_file"], str) or not Path(entry["token_file"]).is_absolute()):
                 raise ValueError()
         return data
@@ -70,7 +78,8 @@ def resolve(root: Path, session: str | None) -> Binding:
     entry = read_registry(root)["bindings"].get(session or "")
     if entry is not None:
         token = entry.get("token_file")
-        return Binding(entry["seat"], Path(token) if token else None, "native_session", entry["wake"])
+        return Binding(entry["seat"], Path(token) if token else None, "native_session",
+                       entry["wake"], entry.get("wake_after_message_id", 0))
     if os.environ.get("AIVENGERS_WIRE_REQUIRE_ENROLLMENT") == "1":
         validate_session(session)
         raise BindingError("this native Claude session is not enrolled; enroll it locally before using Wire")
@@ -112,8 +121,11 @@ def atomic_json(path: Path, data: dict) -> None:
 
 
 def enroll(root: Path, session: str, seat: str, *, wake: bool = False,
-           replace: bool = False, token_file: str | None = None) -> None:
+           replace: bool = False, token_file: str | None = None,
+           wake_after_message_id: int | None = None) -> None:
     validate_session(session)
+    if wake_after_message_id is not None:
+        validate_wake_cutoff(wake_after_message_id)
     if not SEAT.fullmatch(seat) or type(wake) is not bool:
         raise BindingError("invalid seat or Wake setting")
     token = Path(token_file) if token_file else root / "seats" / (seat + ".token")
@@ -128,6 +140,10 @@ def enroll(root: Path, session: str, seat: str, *, wake: bool = False,
         for key in owners:
             del data["bindings"][key]
         entry = {"seat": seat, "wake": wake}
+        if wake_after_message_id is not None:
+            entry["wake_after_message_id"] = wake_after_message_id
+        elif prior and prior["seat"] == seat and "wake_after_message_id" in prior:
+            entry["wake_after_message_id"] = prior["wake_after_message_id"]
         if token_file:
             entry["token_file"] = str(token)
         data["bindings"][session] = entry
@@ -142,6 +158,8 @@ def main() -> int:
     add.add_argument("--session", required=True)
     add.add_argument("--seat", required=True)
     add.add_argument("--wake", action="store_true", help="allow addressed Wake turns for this session")
+    add.add_argument("--wake-after-message-id", type=int,
+                     help="wake only for messages newer than this reviewed activation watermark; preserves old receipts")
     add.add_argument("--replace", action="store_true")
     add.add_argument("--token-file")
     subs.add_parser("list")
@@ -152,7 +170,8 @@ def main() -> int:
         if not args.state_dir.is_absolute():
             raise BindingError("--state-dir must be absolute")
         if args.command == "enroll":
-            enroll(args.state_dir, args.session, args.seat, wake=args.wake, replace=args.replace, token_file=args.token_file)
+            enroll(args.state_dir, args.session, args.seat, wake=args.wake, replace=args.replace, token_file=args.token_file,
+                   wake_after_message_id=args.wake_after_message_id)
         elif args.command == "remove":
             validate_session(args.session)
             with locked(args.state_dir):

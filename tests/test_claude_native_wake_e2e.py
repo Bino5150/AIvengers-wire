@@ -90,12 +90,18 @@ class NativeClaudeWakeAcceptance(AdapterTestCase):
                             lambda previous: ("wake_pending", {}),
                             lambda previous, i=index: ("reply", {"channel": previous["message"]["channel"], "reply_to": previous["message"]["id"], "body": "fixture reply " + str(i)}),
                         ])
+                        # Qualify both owner and peer envelopes through the real hook.
+                        self.store.set_seat_role("fixture-sender", "owner" if index == 1 else "peer")
                         started = time.monotonic()
-                        trigger = WireClient(self.store, seat="fixture-sender").request({"op": "post", "channel": "dm." + seat, "body": "Synthetic request " + str(index), "client_id": "native-trigger-" + seat + str(index)})["message"]
+                        trigger = WireClient(self.store, seat="fixture-sender", owner_messages=True).request({"op": "post", "channel": "dm." + seat, "body": "Synthetic request " + str(index), "client_id": "native-trigger-" + seat + str(index)})["message"]
                         wait_results(index + 1)
-                        rows = WireClient(self.store, seat=seat).attention_list()["attention"]
+                        rows = WireClient(self.store, seat=seat, owner_messages=True).attention_list()["attention"]
                         event = next(row for row in rows if row["message_id"] == trigger["id"])
                         self.assertEqual(event["state"], "completed", event)
+                        self.assertEqual(event["message"]["owner"], index == 1)
+                        reply = WireClient(self.store, seat=seat, owner_messages=True).read_messages(
+                            channel="dm." + seat, after=event["response_message_id"] - 1, limit=1)["messages"][0]
+                        self.assertEqual((reply["sender"], reply["authority"], reply["owner"]), (seat, "peer", False))
                         self.assertIsInstance(event["response_message_id"], int)
                         record["pings"].append({"trigger": trigger["id"], "reply": event["response_message_id"], "seconds": round(time.monotonic() - started, 3), "state": event["state"]})
                     self.assertEqual({event["session_id"] for event in events(stdout) if event.get("type") == "result"}, {native})

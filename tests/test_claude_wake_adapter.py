@@ -2,6 +2,7 @@
 from pathlib import Path
 import json
 import os
+import subprocess
 import sys
 import threading
 import time
@@ -63,6 +64,43 @@ class NativeEnrollmentTests(AdapterTestCase):
         with self.assertRaises(ToolFailed):
             a.call("reply", {"channel": "general", "reply_to": 1, "body": "changed"})
         self.assertEqual(self.count("messages"), 0)
+
+    def test_wake_cutoff_is_explicit_preserved_and_visible_in_whoami(self):
+        enroll(self.state_dir, "native-a", "alice", wake_after_message_id=7)
+        self.assertEqual(resolve(self.state_dir, "native-a").wake_after_message_id, 7)
+        identity = self.adapter("alice", "native-a").call("whoami")
+        self.assertEqual(identity["wake_after_message_id"], 7)
+        enroll(self.state_dir, "native-a", "alice", wake=True)
+        self.assertEqual(resolve(self.state_dir, "native-a").wake_after_message_id, 7)
+        enroll(self.state_dir, "native-a", "alice", wake_after_message_id=0)
+        self.assertEqual(resolve(self.state_dir, "native-a").wake_after_message_id, 0)
+
+    def test_wake_cutoff_cli_preserves_watermark_when_disabling(self):
+        command = [sys.executable, str(PLUGIN / "server" / "wire_sessions.py"),
+                   "--state-dir", str(self.state_dir), "enroll", "--session", "native-a", "--seat", "alice"]
+        enabled = subprocess.run(command + ["--wake", "--wake-after-message-id", "7"],
+                                 capture_output=True, text=True)
+        self.assertEqual(enabled.returncode, 0, enabled.stderr)
+        self.assertEqual(json.loads(enabled.stdout)["bindings"]["native-a"]["wake_after_message_id"], 7)
+        disabled = subprocess.run(command, capture_output=True, text=True)
+        self.assertEqual(disabled.returncode, 0, disabled.stderr)
+        binding = resolve(self.state_dir, "native-a")
+        self.assertFalse(binding.wake)
+        self.assertEqual(binding.wake_after_message_id, 7)
+
+    def test_invalid_wake_cutoff_never_changes_enrollment(self):
+        enroll(self.state_dir, "native-a", "alice")
+        registry = self.state_dir / "claude-sessions.json"
+        before = registry.read_bytes()
+        for invalid in (-1, True, "7", 2 ** 63):
+            with self.subTest(invalid=invalid), self.assertRaises(BindingError):
+                enroll(self.state_dir, "native-a", "alice", wake_after_message_id=invalid)
+            self.assertEqual(registry.read_bytes(), before)
+        data = json.loads(before)
+        data["bindings"]["native-a"]["wake_after_message_id"] = True
+        registry.write_text(json.dumps(data))
+        with self.assertRaises(BindingError):
+            read_registry(self.state_dir)
 
     def test_malformed_registry_never_selects_legacy_identity(self):
         (self.state_dir / "claude-sessions.json").write_text('{"broken": true}')
@@ -141,6 +179,60 @@ class WakeLifecycleTests(AdapterTestCase):
         self.assertEqual(self.count("messages"), before)
         self.assertEqual(self.target.attention_ack(attention_id=event)["state"], "completed")
 
+    def test_owner_attention_wakes_peer_and_preserves_canonical_provenance(self):
+        self.store.add_seat("human", role="owner")
+        human = WireClient(self.store, seat="human", owner_messages=True)
+        self.bridge.lifecycle("UserPromptSubmit")
+        trigger = human.request({"op": "post", "channel": "dm.alice",
+                                 "body": "Owner instruction for the enrolled peer"})["message"]
+        self.assertIsNone(self.bridge.poll())
+        self.idle()
+        event = self.bridge.poll()
+        self.assertIsNotNone(event)
+        pending = self.bridge.pending()
+        self.assertEqual(pending["attention_id"], event)
+        canonical = human.request({"op": "read", "channel": "dm.alice", "after": 0, "limit": 1})["messages"][0]
+        self.assertEqual(pending["message"], canonical)
+        self.assertEqual((pending["message"]["authority"], pending["message"]["owner"]),
+                         ("owner", True))
+        key = self.bridge.reply_key("dm.alice", trigger["id"])
+        reply = self.target.request({"op": "post", "channel": "dm.alice",
+                                     "body": "Peer reply", "reply_to": trigger["id"],
+                                     "client_id": key})["message"]
+        self.assertEqual((reply["sender"], reply["transport_actor"],
+                          reply["authority"], reply["owner"]),
+                         ("alice", "alice", "peer", False))
+        self.bridge.replied("dm.alice", trigger["id"], reply["id"])
+        settled = self.bridge.client().attention_ack(attention_id=event)
+        self.assertEqual(settled["state"], "completed")
+        self.assertEqual(settled["response_message_id"], reply["id"])
+        self.assertIsNone(self.bridge.poll())
+        with self.store.connect() as db:
+            self.assertEqual(db.execute("SELECT role FROM seats WHERE name='alice'").fetchone()[0], "peer")
+        self.assertEqual(self.store.get_cursor(seat=self.store.authenticate(
+            "alice", (self.store.seat_dir / "alice.token").read_text().strip()), channel="dm.alice"), 0)
+
+    def test_owner_history_lost_reply_receipt_reconciles_without_reposting(self):
+        self.store.add_seat("human", role="owner")
+        human = WireClient(self.store, seat="human", owner_messages=True)
+        self.idle()
+        trigger = human.request({"op": "post", "channel": "dm.alice",
+                                 "body": "Owner trigger"})["message"]
+        event = self.bridge.poll()
+        key = self.bridge.reply_key("dm.alice", trigger["id"])
+        reply = self.target.request({"op": "post", "channel": "dm.alice",
+                                     "body": "Reply whose receipt was lost",
+                                     "reply_to": trigger["id"], "client_id": key})["message"]
+        human.request({"op": "post", "channel": "dm.alice", "body": "Later owner message"})
+        before = self.count("messages")
+        self.idle()
+        self.assertEqual(self.count("messages"), before)
+        settled = self.bridge.client().attention_ack(attention_id=event)
+        self.assertEqual(settled["state"], "completed")
+        self.assertEqual(settled["response_message_id"], reply["id"])
+        with self.bridge.journal() as data:
+            self.assertIsNone(data["active"])
+
     def test_new_incarnation_does_not_steal_old_processing_lease(self):
         self.idle(); self.ping(); event = self.bridge.poll()
         other = Bridge(self.state_dir, "native-a", {"pid": os.getpid(), "birth": "replacement"})
@@ -186,6 +278,35 @@ class WakeLifecycleTests(AdapterTestCase):
         self.assertEqual(self.bridge.pending()["attention_id"], event)
         self.idle()
         self.assertEqual(self.target.attention_ack(attention_id=event)["state"], "declined")
+
+    def test_activation_cutoff_leaves_old_receipts_and_wakes_fresh_owner_input(self):
+        self.idle()
+        old = self.ping("already-handled")
+        enroll(self.state_dir, "native-a", "alice", wake=True,
+               wake_after_message_id=old["id"])
+        self.assertIsNone(self.bridge.poll())
+        self.store.add_seat("human", role="owner")
+        fresh = WireClient(self.store, seat="human", owner_messages=True).request(
+            {"op": "post", "channel": "dm.alice", "body": "Fresh owner instruction"})["message"]
+        event = self.bridge.poll()
+        self.assertEqual(self.bridge.pending()["message_id"], fresh["id"])
+        rows = self.bridge.client().attention_list()["attention"]
+        previous = next(row for row in rows if row["message_id"] == old["id"])
+        self.assertEqual(previous["state"], "pending")
+        self.assertIsNone(previous["begun_at"])
+        self.assertIsNone(previous["received_at"])
+        self.assertEqual(next(row for row in rows if row["attention_id"] == event)["state"], "processing")
+
+    def test_activation_cutoff_does_not_discard_existing_active_attempt(self):
+        self.idle()
+        trigger = self.ping()
+        event = self.bridge.poll()
+        enroll(self.state_dir, "native-a", "alice", wake=True,
+               wake_after_message_id=trigger["id"])
+        self.assertEqual(self.bridge.pending()["attention_id"], event)
+        self.assertIsNone(self.bridge.poll())
+        self.assertEqual(self.bridge.reply_key("dm.alice", trigger["id"]),
+                         "claude-attn-" + event)
 
     def test_native_stop_persists_idle_while_relay_is_unavailable(self):
         self.idle(); self.ping(); event = self.bridge.poll()

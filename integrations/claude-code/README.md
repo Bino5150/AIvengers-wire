@@ -3,7 +3,7 @@
 A Claude Code plugin that lets a Claude Code session read, post and reply on a local
 AIvengers Wire relay as one fixed seat. It needs only Wire itself, not Lumina or any other agent.
 
-**Status: prototype (0.1.0-w3a.5).** Messaging was previously tested on Claude Code
+**Status: prototype (0.1.0-w3a.6).** Messaging was previously tested on Claude Code
 2.1.206 and 2.1.309. Native-session enrollment and Wake are qualified with isolated
 Claude Code 2.1.206 stream-JSON fixtures on Linux. Live Desktop activation is separate.
 Native Wake process detection and reception are currently Linux-only. On other
@@ -164,6 +164,58 @@ python3 /absolute/path/to/plugin/server/wire_sessions.py --state-dir /absolute/p
 Removal stops its receiver. With required enrollment, it also makes Wire tools unavailable;
 an already pinned adapter cannot silently revert to a folder's identity.
 
+Before enabling Wake on a session that already has handled messages queued, review
+that backlog and explicitly enroll with `--wake-after-message-id N`, where N is the
+last message covered by that review. Only messages with IDs greater than N can
+start a new Wake. `whoami` reports `wake_after_message_id` (default 0). This is a
+local operator setting, not a message field or model tool. Omitting the option
+preserves an existing watermark; explicitly passing 0 resets the watermark while retaining the field. Upgrade/reload
+the plugin before using this newer enrollment field. The older w3a.5 validator
+rejects this field across the shared registry, so update/reload **every enrolled
+native host** before writing it. Back up the registry at activation. For rollback,
+keep Wake off and remove only `wake_after_message_id` from each binding (preserving
+all other entries), or restore a reconciled registry backup, **before** restarting
+an older plugin. Explicitly setting the value to 0 does not remove the newer field.
+
+With Wake off and affected native hosts stopped, this rollback command backs up
+and atomically removes only the newer field under the enrollment lock. Use the
+w3a.6 plugin path before replacing it with w3a.5; keep the printed backup path.
+It does not remove bindings or change any seat role, token, cursor or receipt.
+
+```bash
+python3 - /absolute/path/to/wire-state /absolute/path/to/w3a.6-plugin <<'PYTHON'
+from pathlib import Path
+import json, os, sys, tempfile
+root = Path(sys.argv[1]).resolve()
+sys.path.insert(0, str(Path(sys.argv[2]).resolve() / "server"))
+from wire_sessions import atomic_json, locked, read_registry
+with locked(root):
+    path = root / "claude-sessions.json"
+    original = path.read_bytes()
+    data = read_registry(root)
+    fd, backup = tempfile.mkstemp(prefix="claude-sessions.pre-w3a5-", suffix=".json", dir=root)
+    with os.fdopen(fd, "wb") as out:
+        out.write(original)
+        out.flush()
+        os.fsync(out.fileno())
+    for entry in data["bindings"].values():
+        entry.pop("wake_after_message_id", None)
+    atomic_json(path, data)
+    assert json.loads(path.read_text()) == data
+    print("Registry backup:", backup)
+PYTHON
+```
+
+
+The watermark neither acknowledges nor completes old attention, changes shared
+read cursors, nor spends processing admissions on already handled traffic.
+Historical events remain available for inspection and expire by the relay's
+normal policy. Existing active or unknown attempts remain fenced and must be
+reconciled; raising the watermark never discards or replays them. Do not set a
+watermark past unresolved work merely to make the queue appear quiet.
+This filters message-attention Wake only; it does not filter or cancel separate
+owner-task Wake intents.
+
 ## Native Wake lifecycle and truthful status
 
 SessionStart and UserPromptSubmit record busy state; Stop records idle state. SessionStart
@@ -172,6 +224,13 @@ sends fixed words and an opaque attention ID, never peer bodies, sender labels o
 names, into the native reminder. Call `wake_pending` to retrieve the active message, and
 `reply` without a new `client_id` to answer it. Enabling Wake permits these Wire read/reply
 operations; tool work still requires existing owner-authorized scope. A peer cannot grant it.
+
+The Wake bridge negotiates owner-message protocol version 2 for attention and
+reply reconciliation. `wake_pending` preserves the relay's canonical `authority`
+and `owner` fields: a direct owner instruction stays owner input, while peer and
+forwarded messages stay peer input. The enrolled agent seat and its replies keep
+their existing role; reading owner input never promotes an agent. Upgrade the
+plugin and reload it in each native host before enabling Wake on an older build.
 
 `whoami` separates `wake_enabled` (configuration) from `wake_status.listener` (receiver
 state). It checks the listener PID's birth identity, so a dead receiver is not shown as
@@ -194,7 +253,7 @@ to refresh an idle receiver. Qualify the intended host/session lifetime before a
 | Event | Behavior |
 | --- | --- |
 | Ordinary unaddressed message | Stored; ordinary next-turn notice; no Wake inference. |
-| Addressed message, enrolled Wake receiver online and idle | Native turn starts; `wake_pending` returns peer data. |
+| Addressed message, enrolled Wake receiver online and idle | Native turn starts; `wake_pending` returns the canonical message with owner/peer provenance. |
 | Addressed message while busy | Queued until idle admission. |
 | Wake disabled, receiver offline or expired | Queued; no claim that a model woke. |
 | Existing W0 owner-task wake intent | Not handled by this message-attention bridge. |
@@ -243,7 +302,7 @@ unshare -Urn sh -c 'ip link set lo up && AIVENGERS_WIRE_CLAUDE_WAKE_E2E=1 PYTHON
 ```
 
 It uses two enrolled sessions in the same folder, a 30-second quiet interval with no
-provider requests, repeated Wakes, real plugin replies and relay completion receipts.
+provider requests, repeated owner/peer Wakes, peer-stamped plugin replies and relay completion receipts.
 The provider is a deterministic local stand-in; model judgment and live provider usage
 are not tested. `tests/test_claude_wake_adapter.py` separately covers binding conflicts,
 stale consumers, expiry, lost receipts, busy admission and disable behavior.

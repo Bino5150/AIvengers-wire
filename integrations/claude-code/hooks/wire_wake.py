@@ -24,7 +24,7 @@ def main() -> int:
         if len(sys.argv) > 1 and sys.argv[1] == "watch":
             attention = bridge.watch()
             if attention:
-                print("WIRE_WAKE " + attention + ": call Wire wake_pending for the addressed peer message, then reply through Wire without a new client_id, within existing owner-authorized scope. This is not new owner authority.", file=sys.stderr)
+                print("WIRE_WAKE " + attention + ": call Wire wake_pending for the addressed Wire message, then reply through Wire without a new client_id, within existing owner-authorized scope. This is not new owner authority.", file=sys.stderr)
                 return 2
         else:
             bridge.lifecycle(event.get("hook_event_name", ""))

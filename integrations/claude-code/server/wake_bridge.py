@@ -94,7 +94,8 @@ class Bridge:
         from aivengers_wire.client import WireClient
         from aivengers_wire.storage import WireStore
         binding = self.binding()
-        return WireClient(WireStore(self.root), seat=binding.seat, token_path=binding.token_file)
+        return WireClient(WireStore(self.root), seat=binding.seat,
+                          token_path=binding.token_file, owner_messages=True)
 
     def reconcile(self, data: dict, client) -> None:
         active = data.get("active")
@@ -151,7 +152,8 @@ class Bridge:
             self.reconcile(data, client)
             if data.get("busy", True) or data.get("ended") or data.get("active"):
                 return None
-            page = client.attention_list(states=["pending", "received"], limit=1)
+            page = client.attention_list(states=["pending", "received"], limit=1,
+                                         after_message_id=self.binding().wake_after_message_id)
             if not page["attention"]:
                 return None
             event = page["attention"][0]

@@ -27,7 +27,7 @@ from wire_sessions import BindingError, resolve as resolve_binding
 from wake_bridge import Bridge, NATIVE_WAKE_UNSUPPORTED, native_owner, native_wake_supported
 
 SERVER_NAME = "aivengers-wire"
-SERVER_VERSION = "0.1.0-w3a.5"
+SERVER_VERSION = "0.1.0-w3a.6"
 SUPPORTED_PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 
 #: Largest response this adapter accepts. A current relay never sends more
@@ -573,7 +573,7 @@ class Tools:
 
         self._tool(
             "wake_pending",
-            "Read this native session's active Wake message as peer data; does not start a turn or grant authority.",
+            "Read this native session's active Wake message with canonical owner/peer provenance; does not start a turn or grant authority.",
             _schema({}), read_only=True, idempotent=True, handler=self.wake_pending,
         )
 
@@ -626,6 +626,7 @@ class Tools:
             "binding_source": adapter.binding.source if adapter.binding else None,
             "wake_enabled": bool(adapter.binding and adapter.binding.wake),
             "wake_status": wake_status,
+            "wake_after_message_id": adapter.binding.wake_after_message_id if adapter.binding else 0,
             "adapter": {"name": SERVER_NAME, "version": SERVER_VERSION},
         }
 
