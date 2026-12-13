@@ -142,8 +142,11 @@ python3 /absolute/path/to/plugin/server/wire_sessions.py --state-dir /absolute/p
 python3 /absolute/path/to/plugin/server/wire_sessions.py --state-dir /absolute/path/wire-state list
 ```
 
-Enrollment stores seat configuration in `claude-sessions.json` under that state directory;
-it does not create a seat, rotate a token, copy credentials or start a model. Each seat has
+Enrollment stores seat configuration in `claude-sessions.json` under that state directory.
+One active runtime may own a seat across all hosts. Do not enroll a seat already
+bound under `codex-wake/`; coordinate with its operator and retire that binding
+before transferring the seat to Claude. Native Codex enrollment likewise refuses
+seats already in the Claude registry. Enrollment does not create a seat, rotate a token, copy credentials or start a model. Each seat has
 one enrolled native session. `--replace` explicitly transfers an existing seat/session
 binding. `--token-file /absolute/path/credential` selects an existing custom credential;
 otherwise the enrolled seat's own token is used, even if the folder config names another seat.

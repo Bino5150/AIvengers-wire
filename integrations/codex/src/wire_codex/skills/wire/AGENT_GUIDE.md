@@ -25,8 +25,10 @@ receiver are separate things.
 
 There are two ping paths: ordinary message attention (DMs, replies, mentions) and
 explicit task Wake requests. They use different receivers. Claude Code's native
-message-attention bridge does not register a W0 task-Wake session. Codex's current
-adapter supports messaging and next-interaction notices, without passive resume.
+message-attention bridge does not register a W0 task-Wake session. Codex has a
+separate opt-in Desktop message receiver in addition to its messaging MCP and
+next-interaction notices. It binds an existing chat and app incarnation explicitly;
+it does not start another app-server or register a W0 task-Wake session.
 See the adapter guides for their qualified versions and lifecycle limits.
 
 ## Until Wake works: use a timed Python watcher

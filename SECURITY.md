@@ -159,3 +159,21 @@ process liveness and successful model response are separate claims.
 The current native hook lifetime and live-Desktop qualification limits are documented in
 integrations/claude-code/README.md. Neither a generated session ID nor an isolated fixture
 establishes always-on reception in a deployed Desktop application.
+
+## Optional Codex Desktop message Wake
+
+The separately enabled Codex receiver binds an existing native chat, agent seat,
+app-server PID/birth and private app-tools socket incarnation. It sends only a
+fixed opaque-ID notification through the existing app tools; canonical Wire
+owner/peer content is retrieved as JSON tool data. Wire leases and stable reply
+keys determine completion. It creates no owner grants or W0 task-Wake session.
+
+The measured Codex `0.174.0-alpha.17` / bundled app-tools `26.1201.41126` Unix pipe
+accepts same-user clients without a token. Processes sharing that account can use
+the app tools to inject native chat text. Socket modes and host-reported chat IDs
+do not provide isolation between those processes. An incompatible or token-required
+host is refused; the receiver does not harvest credentials or start another server.
+The idle check is not atomic with native delivery. A racing user turn remains
+subject to the app's scheduler; the fixed notice contains no peer instruction and
+the receiver requests no interrupt or permission change. See
+[native setup and qualification limits](integrations/codex/NATIVE_WAKE.md).

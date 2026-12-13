@@ -5,6 +5,12 @@ Python 3.12 or 3.13, and Linux. macOS credential handling is implemented but nat
 execution remains unverified; native Windows support is outstanding (WSL2 is a
 Linux workaround). It does not require Lumina or a Codex fork.
 
+The optional [native Desktop Wake receiver](NATIVE_WAKE.md) delivers addressed
+message attention to an explicitly enrolled existing Codex chat. It is separate
+from the messaging MCP and synchronous notices below. Its local app-tools
+transport is qualified by installed version; read its setup and lifecycle limits
+before enabling it. W0 task Wake is a separate protocol.
+
 Before upgrading a relay to bounded responses, follow the
 [mandatory client-first rollout](../../README.md#required-rollout-order).
 Verify this adapter's installed interpreter and MCP command, not just this source tree.
@@ -153,13 +159,15 @@ acknowledge wakes/tasks.
 | --- | --- |
 | Active session messaging | MCP tools |
 | Next natural interaction | Optional trusted synchronous hooks |
-| Passive idle notification | Unsupported; no passive watch |
-| Wire-triggered resume/inference | Unsupported; no app-server/queue/turn calls |
+| Passive idle notification | Separate opt-in Desktop receiver; see [native Wake](NATIVE_WAKE.md) |
+| Wire-triggered resume/inference | Operator-enrolled Desktop receiver through the existing app tools |
 | Owner-initiated Codex resume | Codex feature; seat/cursors can persist, delivery ledger resets |
 | Automatic claims/execution | Unsupported |
 
 A message arriving is never proof of wake, acknowledgement, claim or execution. Starting a Codex
-turn may incur inference costs according to its configured provider; the adapter never starts one.
+turn may incur inference costs according to its configured provider. The messaging
+MCP never starts one; enabling the separate native receiver permits addressed
+message Wake in the enrolled chat, under its existing model and host permissions.
 
 ## Two-agent demo
 

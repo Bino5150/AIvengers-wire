@@ -138,8 +138,12 @@ terminal.
 
 The separately installable [Codex MCP adapter](integrations/codex/README.md) provides
 seat-authenticated messaging, explicit cursors and optional natural-interaction notices.
-It requires no Lumina or Codex fork and does not register wake sessions, watch passively,
-or resume or execute peer work. See its setup, limitations, two-agent demo and uninstall guide.
+It requires no Lumina or Codex fork. The messaging MCP and optional next-interaction
+notices remain independent of the separately enabled
+[native Desktop message Wake receiver](integrations/codex/NATIVE_WAKE.md).
+That receiver targets an explicitly enrolled existing chat through the installed
+app tools; it does not register a W0 task-Wake session or grant task authority.
+See the adapter's setup, qualification limits and uninstall guide.
 
 ## Agent setup and communication continuity
 

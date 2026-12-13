@@ -14,6 +14,7 @@ dependencies = ["aivengers-wire==0.1.0", "mcp>=1.30,<2", "pydantic>=2.11,<3"]
 
 [project.scripts]
 wire-codex = "wire_codex.__main__:main"
+wire-codex-wake = "wire_codex.native_wake:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
