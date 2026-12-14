@@ -143,6 +143,35 @@ Stopping a temporary engineering coordinator should preserve separately owned
 production receivers. Conversely, closing a terminal or rebooting does not prove
 this foreground receiver survived. Always inspect actual process and host state.
 
+### Restart after quitting Desktop or rebooting
+
+**Wake does not start automatically after a Codex Desktop restart or computer
+reboot.** An operator must reconcile the old enrollment, enroll the current native
+host/socket and launch the receiver again. The installed environment and saved
+Wake setting persist, but a saved `wake=true` does not prove a live receiver. No
+login item, boot service or automatic host/socket re-enrollment is installed.
+
+After quitting/restarting Desktop or rebooting:
+
+1. Disable the old binding and verify its exact receiver process has exited.
+   Retire the old binding using the recovery procedure above. Preserve unresolved
+   attempts and let the relay settle them before retirement; do not replay them.
+2. Open the intended existing chat in the running Desktop app. Verify its current
+   UUID, app-server PID/birth and private app-tools socket as described under
+   [enrollment](#enroll-the-actual-existing-chat).
+3. Review the backlog, enroll with the current host/socket and an explicit reviewed
+   watermark, then run `enable` and `run` with the newly printed configuration path.
+   The existing installed environment can be reused.
+4. Check `status` for the live receiver and current host/socket, then verify an
+   addressed message actually resumes the idle chat and receives a canonical reply.
+
+If only the receiver stopped while the enrolled Desktop host and socket remain
+the same, verify the old receiver is gone, enable Wake if needed, and start `run`
+with the existing configuration. Ordinary chat turns and idle periods require no
+manual restart while Desktop and the receiver remain running. Closing a window
+also needs no new enrollment if the same native host and receiver stay alive;
+verify their status rather than assuming the window closed the host.
+
 ## Trust and qualification limits
 
 Wire and the Desktop socket share a same-Unix-user boundary. The measured app pipe

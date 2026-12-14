@@ -10,6 +10,9 @@ message attention to an explicitly enrolled existing Codex chat. It is separate
 from the messaging MCP and synchronous notices below. Its local app-tools
 transport is qualified by installed version; read its setup and lifecycle limits
 before enabling it. W0 task Wake is a separate protocol.
+Wake requires manual re-enrollment and receiver startup after quitting/restarting
+Codex Desktop or rebooting; no startup service is installed. See the
+[restart procedure](NATIVE_WAKE.md#restart-after-quitting-desktop-or-rebooting).
 
 Before upgrading a relay to bounded responses, follow the
 [mandatory client-first rollout](../../README.md#required-rollout-order).
